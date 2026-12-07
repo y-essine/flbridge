@@ -16,6 +16,9 @@ What it does today:
 - **Build songs:** put notes in the piano roll, load any instrument or preset onto a channel, add effects to
   mixer slots, and place pattern clips on the playlist. Two complete tracks have been composed and mixed this
   way, entirely by script.
+- **Expression** (`flbridge express`, `flbridge automate`): automation clips for any parameter FL can
+  automate (pitch bend, a VST's MIDI CCs, plugin and mixer parameters), slide notes, and performance curves
+  generated from a line's notes: vibrato that blooms late, scoops, falls, swells and phrase arcs.
 - **Listen without making a sound** (`flbridge listen`): it plays the song with the master fader down and
   reports loudness (LUFS), loudness range, spectrum and per-insert levels. It also measures how long the
   reverbs ring out.
@@ -63,6 +66,8 @@ does the same over the daemon's socket.
 
 - [docs/control-plane.md](docs/control-plane.md): the daemon, the script, the operations, the native plugin,
   listening, and FL's limits found on the way
+- [docs/expression.md](docs/expression.md): automation clips, note properties and performance curves, and
+  their file formats
 - [docs/adapters.md](docs/adapters.md): parameters by value, presets, adapters, the lab, third-party plugins
 - [docs/spike.md](docs/spike.md): latency measurements (SysEx and sockets through Wine)
 - `uv run pytest` runs the offline tests. `FLBRIDGE_LIVE=1` runs the ones against a running FL, and

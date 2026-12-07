@@ -58,6 +58,11 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   programmed: one shared swing, each part in its own pocket, a brass section of four "players", a singing
   lead with slurs, scoops and falls.
 
+- **Expression** (2026-12-07, [docs/expression.md](docs/expression.md)): automation clips written into the
+  project (any target FL can automate, by FL's own event ids; verified by reading the values back while
+  playing), the saved score read back (song-time notes per channel), slide notes, and `flbridge express`:
+  vibrato, scoops, falls, swells and phrase arcs from a line's notes, in five styles.
+
 ## Next
 1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
    the daemon; granular tools plus a "run Python against `fl`" tool.
@@ -66,8 +71,9 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
 3. **Plugin dev tools**: the headless test host is done (`flbridge plugin test`); next, live reload in FL (a
    fixed loader DLL that swaps the real one, LockMix around the swap).
 4. **Native plugin, more**: record the master to a WAV (a render with no dialog); per-insert ears (a copy of
-   the plugin on an insert); read notes back from saved projects (event 224 decodes); a 12-bit/low-rate "90s
-   sampler" effect. Project file edits beyond clips (automation, time signature).
+   the plugin on an insert); a 12-bit/low-rate "90s
+   sampler" effect. Project file edits: time signature;
+   porta notes and Mod X/Y targets (decoded, not yet used).
 5. **More adapters**: the lab (`flbridge lab`), parameters by value and the preset library are done; next, the
    plugins you use most (Dexed and Surge XT are done: any DX7 voice, any Surge patch); a generic "capture this sound" (save, extract the state, store it under a name) for
    plugins without readable banks; expansion banks for the JV.

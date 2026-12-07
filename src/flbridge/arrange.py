@@ -58,6 +58,16 @@ def item(pattern: int, track: int, tick: int, length: int) -> bytes:
     return bytes(it)
 
 
+def channel_item(channel: int, track: int, tick: int, length: int) -> bytes:
+    """A playlist item for a channel's clip (an automation clip, an audio clip)."""
+    if not 1 <= track <= TRACKS:
+        raise ArrangeError(f"track {track}: playlist tracks are 1..{TRACKS}")
+    it = bytearray(TEMPLATE)
+    struct.pack_into("<IHHI", it, 0, tick, BASE, channel, length)
+    struct.pack_into("<H", it, 12, TRACKS - 1 - (track - 1))
+    return bytes(it)
+
+
 def items_of(val: bytes) -> list[dict]:
     out = []
     for o in range(0, len(val) - ITEM_SIZE + 1, ITEM_SIZE):
@@ -184,8 +194,9 @@ def restart_fl(project: Path, prefix: Path | None = None, timeout: float = 120) 
     raise ArrangeError("FL didn't come back (is the daemon running?)")
 
 
-def place(clips: list[dict], replace: bool = False, prefix: Path | None = None) -> dict:
-    """Save the open project, add pattern clips to its playlist and reopen it in FL. Restarts FL."""
+def rewrite(change, what: str, prefix: Path | None = None) -> dict:
+    """Save the open project, run change(flp bytes) -> (new bytes, result) on it, write it back (a backup in the
+    cache first) and reopen it in FL. Restarts FL. Returns {project, backup, result}."""
     t = time.time()
     res = client.request({"op": "eval", "main": True, "src": "_=transport.globalTransport(midi.FPT_Save, 1)"})
     if not res.get("ok"):
@@ -195,14 +206,21 @@ def place(clips: list[dict], replace: bool = False, prefix: Path | None = None) 
     BACKUPS.mkdir(parents=True, exist_ok=True)
     backup = BACKUPS / f"{path.stem}.{time.strftime('%Y%m%d-%H%M%S')}.flp"
     shutil.copyfile(path, backup)
-    new, n = edit(path.read_bytes(), clips, replace)
+    new, result = change(path.read_bytes())
     list(flfile.events(flfile.split(new)[1]))  # parses back
     tmp = path.with_suffix(".flbridge-tmp")
     tmp.write_bytes(new)
     tmp.replace(path)
-    _log(f"arrange: {n} clip{'s' * (n != 1)} placed, reopening {path.name}")
+    _log(f"{what}, reopening {path.name}")
     restart_fl(path, prefix)
-    return {"project": str(path), "backup": str(backup), "added": n}
+    return {"project": str(path), "backup": str(backup), "result": result}
+
+
+def place(clips: list[dict], replace: bool = False, prefix: Path | None = None) -> dict:
+    """Save the open project, add pattern clips to its playlist and reopen it in FL. Restarts FL."""
+    r = rewrite(lambda b: edit(b, clips, replace), f"arrange: {len(clips)} clip{'s' * (len(clips) != 1)} placed",
+                prefix)
+    return {"project": r["project"], "backup": r["backup"], "added": r["result"]}
 
 
 def clips(prefix: Path | None = None, path: Path | None = None) -> list[dict]:

@@ -24,6 +24,22 @@ Arrangement (through the project file: FL saves, flbridge edits, FL restarts wit
                                      put pattern clips on the playlist, e.g. 1:1:1 2:2:5:4
                                      (FLBRIDGE_FL_START: the command that starts FL, default "fl")
 
+Expression and automation (automation clips and note properties, through the project file like arrange):
+  flbridge express CHANNEL [--style wind|voice|guitar|strings|synth] [--no-pitch] [--dynamics volume|ccN|
+        param:NAME|none] [--depth CENTS] [--rate HZ] [--seed N] [--level DB]
+                                     play the channel's line like a player: vibrato that blooms late and drifts,
+                                     scoops, falls, note swells and phrase arcs, as automation clips
+                                     "<channel> pitch" / "<channel> dynamics" over the whole song (rerun: replaced)
+  flbridge automate target SPEC      what SPEC moves, by FL's name, and its value now. SPEC: CHANNEL:pitch|volume|
+                                     pan|cutoff|resonance|ccN|param:NAME, mixer:TRACK:volume|pan|stereo,
+                                     mixer:TRACK:SLOT:param:NAME, tempo, main volume
+  flbridge automate show             the automation clips in the saved project (target, points)
+  flbridge automate write FILE.json  clips [{name, target, points: [[beat, value 0..1], ...], items: [{track, bar}]}]
+  flbridge automate remove NAME ...  delete clips (the last channels only)
+  flbridge score CHANNEL             the channel's notes as the song plays them (from the saved project)
+  flbridge slide CHANNEL PATTERN POS[,POS...] [--off]
+                                     make the notes starting at these beats slide notes (FL glides into them)
+
 Listening and plugin development:
   flbridge listen [--from BAR] [--bars N] [--tail S] [--sections N] [--json] [--again: the last take]
                                      play the song silently (Master fader down, restored after) and report
@@ -72,6 +88,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 from . import client
 
@@ -85,6 +102,74 @@ def _val(v: str):
 
 def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _opt(rest: list[str], name: str, default=None):
+    if name in rest:
+        k = rest.index(name)
+        if k + 1 < len(rest):
+            v = rest[k + 1]
+            del rest[k:k + 2]
+            return v
+        sys.exit(f"{name} needs a value")
+    return default
+
+
+def _expression_cmd(cmd: str, rest: list[str]) -> None:
+    from . import arrange, automation, expression, score
+
+    try:
+        if cmd == "express":
+            style = _opt(rest, "--style", "wind")
+            dyn = _opt(rest, "--dynamics", "volume")
+            depth, rate, seed = _opt(rest, "--depth"), _opt(rest, "--rate"), int(_opt(rest, "--seed", 1))
+            level = float(_opt(rest, "--level", 0))
+            pitch_on = "--no-pitch" not in rest
+            rest = [a for a in rest if a != "--no-pitch"]
+            if len(rest) != 1:
+                sys.exit("usage: flbridge express CHANNEL [--style S] [--no-pitch] [--dynamics volume|ccN|"
+                         "param:NAME|none] [--depth CENTS] [--rate HZ] [--seed N]")
+            _print(expression.express(rest[0], style, pitch_on, None if dyn == "none" else dyn, seed,
+                                      depth=float(depth) if depth else None, rate=float(rate) if rate else None,
+                                      level=level))
+        elif cmd == "automate":
+            sub = rest[0] if rest else "show"
+            if sub == "target" and len(rest) == 2:
+                _print(automation.target(rest[1]))
+            elif sub == "show":
+                for c in automation.clips_in(arrange.project_path().read_bytes()):
+                    pts = c["points"]
+                    print(json.dumps({"name": c["name"], "channel": c["channel"], "rec": c["rec"],
+                                      "target": automation._ev(f"mixer.getEventIDName({c['rec']})") if c["rec"]
+                                      is not None else None, "points": len(pts),
+                                      "beats": round(pts[-1][0], 3) if pts else 0}, ensure_ascii=False))
+            elif sub == "write" and len(rest) == 2:
+                _print(automation.write(json.loads(Path(rest[1]).read_text())))
+            elif sub == "remove" and len(rest) > 1:
+                _print(arrange.rewrite(lambda b: automation.remove(b, rest[1:]), "automation: clips removed"))
+            else:
+                sys.exit("usage: flbridge automate target SPEC | show | write FILE.json | remove NAME ...")
+        elif cmd == "score" and len(rest) == 1:
+            index = automation._channel_index(rest[0])
+            for n in score.song_notes(arrange.project_path().read_bytes(), index):
+                print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in n.items()}))
+        elif cmd == "slide" and len(rest) >= 3:
+            on = "--off" not in rest
+            rest = [a for a in rest if a != "--off"]
+            index, pat = automation._channel_index(rest[0]), int(rest[1])
+            beats = [float(x) for x in rest[2].split(",")]
+
+            def change(b):
+                q = score.ppq(b)
+                ticks = [x * q for x in beats]  # the nearest note within a 32nd (notes are humanized)
+                return score.edit(b, pat, index, lambda n: n.update(slide=on)
+                                  if any(abs(n["pos"] - t) <= q / 8 for t in ticks) else None)
+
+            _print(arrange.rewrite(change, f"slide: {len(beats)} notes"))
+        else:
+            sys.exit(__doc__)
+    except (automation.AutomationError, arrange.ArrangeError) as e:
+        sys.exit(f"{cmd}: {e}")
 
 
 def main() -> None:
@@ -178,6 +263,8 @@ def main() -> None:
                     sys.exit("usage: flbridge arrange new NAME | show | place PAT:TRACK:BAR[:BARS] ... [--replace]")
             except arrange.ArrangeError as e:
                 sys.exit(f"arrange: {e}")
+        elif cmd in ("express", "automate", "score", "slide"):
+            _expression_cmd(cmd, rest)
         elif cmd == "params":
             from .adapters import params as pm
 

@@ -87,7 +87,9 @@ component state, and type 4 is a list of parameter ids with no values, so it nev
   folders).
   **Only into a new channel.** Loading a state into a Dexed that is already running, or reopening its editor
   (`channels.showEditor`), leaves FL's main thread spinning inside `dexed.vst3` under Wine. It doesn't
-  recover; FL has to be killed. A new channel loads in about 1 s.
+  recover; FL has to be killed. A new channel loads in about 1 s. An open Dexed editor did it too when FL's
+  window was moved to another workspace (it repaints and gets window events): close Dexed's editor, or use a
+  sound that isn't Dexed (Surge's "Keys/DX EP" is an FM electric piano in the same style).
 - **Surge XT** (`flbridge surge patches brass`, `flbridge surge load new "Vocal Lead"`): a `.fxp` patch is a
   60-byte VST2 program header around Surge's patch chunk (`sub3` + XML + wavetables), which is exactly
   Surge's VST3 component state. It reads the factory, third-party and user patches (3,008) and loads into a new
