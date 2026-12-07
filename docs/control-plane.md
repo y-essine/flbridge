@@ -29,7 +29,10 @@ flbridge watch                  # changes as they happen (also those made in FL'
 `flbridge install --service` also writes a systemd user unit so the daemon is up before FL. While FL runs,
 `flbridge update-script` copies changed script files and `flbridge call reload` re-imports `flbridge_ops.py`
 without restarting FL; a change to `device_flbridge.py` or `wire.py` needs FL restarted (the daemon keeps
-running and reconnects by itself). The daemon itself must not restart while FL runs.
+running and reconnects by itself). The daemon can restart while FL runs: the MIDI ports FL is bound to live in a
+small separate process, `flbridge portd` (src/flbridge/ports.py), which the daemon starts on demand and which
+relays raw MIDI over `$XDG_RUNTIME_DIR/flbridge/ports.sock`. Only `portd` must not restart while FL runs (Wine
+binds to an ALSA port's address once); it holds no state, so it never needs to.
 
 ## Ops (FL 26.1.7, scripting API 45)
 
@@ -41,6 +44,7 @@ running and reconnects by itself). The daemon itself must not restart while FL r
 | Plugins | `plugins.info`, `plugins.params offset= limit= match=`, `plugins.get param=`, `plugins.set param= value=`, `plugins.preset dir=`; target `channel=` or `track= slot=`; `param` is an index or a name. `plugins.catalog kind= match=` (FL's plugin database) |
 | Playlist | `playlist.list start= count= used=`, `playlist.set track= name= color= mute= solo= selected=`, `playlist.selection start= end= (bars) \| clear=`, `markers.list`, `markers.add bar= name=`, `markers.jump` |
 | Channels, arrangement | `channels.add name=\|path= name_as= track=` (a new channel with a plugin, a preset, or an audio file in a Sampler), `patterns.clear pattern=`, `project.path`; `flbridge arrange new NAME\|show\|place PAT:TRACK:BAR[:BARS] [--replace]` (a new project; pattern clips on the playlist; see below) |
+| Meters | `meters` (what the plugin hears on Master: RMS ~300 ms and peak per side, 20 bands 40 Hz..16 kHz, dB) |
 | Native plugin | `notes.add channel= pattern= notes=[{key, pos, len, vel, pan, color, pitch}] unit=beats\|steps\|ticks replace=`, `plugins.load channel= name=\|path=` (generator, replaces the channel's), `plugins.add_effect track= name=` (next free slot), `playlist.clip path=` (audio clip), `bridge.ping` |
 | Patterns, project | `patterns.list`, `patterns.select pattern=`, `patterns.set pattern= name= color= length=`, `project.get` |
 | Adapters | `flbridge jv1080 patches\|load\|template` ([adapters.md](adapters.md)); `plugins.load path=` also takes a path relative to the script folder |
@@ -91,6 +95,51 @@ What FL 26.1.7 does (checked by screenshot):
   `Plugin database/Generators/Sampler/Sampler.fst` first (`plugins.load` too).
 - No API creates a channel, but the audio clip does: `channels.add` adds a 10 ms silent clip and loads the
   plugin over its channel; FL then drops the clip from the playlist.
+
+## The plugin's window and meters (plugin/ui.h, plugin/dsp.h)
+
+The plugin is an effect: it passes Master's audio through untouched and measures it; its window (a light panel,
+one black screen: spectrum, L/R meters, RMS readout, the last ops; dials for ops, rms, peak, link) is drawn in
+software into a DIB (anti-aliased shapes from signed distances, text via GDI: Space Grotesk / JetBrains Mono if
+installed). The daemon appends one line per op that changes something to `activity.log` in the script folder
+(`{"local": "log", "text": ...}` adds one); the window shows the last three.
+- To listen without sound, pull the Master fader down: the plugin sits before it.
+- FL doesn't pass the script's `setParamValue` to an effect that processes audio (only to a NoProcess/visual
+  plugin): requests are triggered by reading the parameter's text (`getParamValueString` -> `GetName`) instead,
+  served once per id. The parameter flip stays as a fallback for older builds.
+- `FHD_WantIdle` takes 2 for "always" (0 disables idle calls).
+- FL destroys its plugin window on close, with ours inside: on hide the plugin takes its window out
+  (`SetParent(hwnd, NULL)`) and never leaves `EditorHandle` pointing at a dead window, else FL shows "Invalid
+  editor window handle" the next time.
+- FL never sent `FPD_SetSampleRate` here: the plugin measures the rate from the samples arriving (it reads
+  44.1 kHz: FL mixes at 44.1 and the output is resampled to 48).
+
+## Testing the plugin without FL (plugin/host)
+
+`flbridge plugin test [RATE SECONDS HZ DB]` builds the plugin and runs it in `fbhost.exe`, a headless stand-in
+for FL (plugin/host/fbhost.cpp, built like the plugin; the SDK host class's methods are stubbed from the header at
+build time). Under Wine, in its own prefix (`~/.cache/flbridge/test-prefix`), it feeds a sine in real time (the
+meters run on the wall clock) and checks: FHD_WantIdle 2, bit-exact pass-through (also in place), the `meters`
+request through the same files the script uses, five editor open/close cycles with the form destroyed each time
+(FL's behaviour), and captures the editor (WM_PRINTCLIENT, no window shown) to `build/host/ui.png`. About 2.5 s
+a run once the wineserver is up. `FLBRIDGE_PLUGIN=1 pytest tests/test_plugin_host.py` checks the meter values
+(a -12 dBFS sine reads -15 dB RMS, the 1 kHz band) at 44.1 and 48 kHz.
+
+## Listening without sound (`flbridge listen`, src/flbridge/listen.py)
+
+`flbridge listen [--from BAR] [--bars N] [--tail S]` plays the song in song mode with the Master fader at 0 and
+measures it, then puts back the fader, loop mode and song position (also after a crash: a note in
+`~/.cache/flbridge/listen.restore` is applied by the next listen).
+- The plugin records one frame per 100 ms (`listen.rec action=start|stop` -> `listen.bin`): BS.1770 K-weighted
+  power, RMS and peak per side, 20 bands. From these: integrated loudness (gated), loudness range, momentary and
+  short-term maxima, peak (sample peak, not true peak), crest, L/R balance, per-section loudness, spectrum.
+- Meanwhile `mixer.peaks` reads FL's insert meters ~10 times a second: each insert's level while sounding, and
+  against the mix's peaks over the same ~400 ms (FL's meters hold and lag, so a window, not the instant). Inserts
+  with a reverb or delay are flagged as returns.
+- After the stop it keeps recording `--tail` seconds (3 by default): the ring-out times to -20/-40/-60 dB show
+  how long the reverbs are.
+- Notes are rules of thumb ("peaks reach -0.6 dBFS", "Hall: 9 dB under the mix peaks, present"), for judgment.
+- `--again` re-analyses the last take (`~/.cache/flbridge/last_listen.json`); `--json` for tools.
 
 ## Arrangement through the project file (src/flbridge/arrange.py, flfile.py)
 

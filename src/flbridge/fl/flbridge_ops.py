@@ -495,6 +495,15 @@ def _find_bridge():
     raise OpError("the flbridge plugin isn't in any mixer slot: add it once (e.g. Master, last slot)")
 
 
+def _reply():
+    try:
+        with open(os.path.join(HERE, "plugin_res.txt"), encoding="utf-8") as f:
+            head, _, out = f.read().partition("\n")
+    except OSError:
+        head = out = ""
+    return head, out
+
+
 def bridge(text):
     """Hand a request to the native plugin and return its answer (see plugin/flbridge_plugin.cpp).
     FL's Python sandbox lets the script write only in its own folder and never delete: requests and replies
@@ -504,20 +513,21 @@ def bridge(text):
     rid = _bridge["id"]
     with open(os.path.join(HERE, "plugin_req.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("id %d\n%s" % (rid, text))
-    # always move the parameter (FL calls the plugin only on a change). Remember what we set (a read right after
-    # a set still returns the old value); read it only when there's nothing remembered (after `reload`)
-    last = _bridge.get("last")
-    if last is None:
-        last = plugins.getParamValue(0, t, s)
-        if last > 1:  # FL reports our plugin's parameter in its own units (0..65536)
-            last /= 65536.0
-    _bridge["last"] = 0.25 if last > 0.5 else 0.75
-    plugins.setParamValue(_bridge["last"], 0, t, s)
-    try:
-        with open(os.path.join(HERE, "plugin_res.txt"), encoding="utf-8") as f:
-            head, _, out = f.read().partition("\n")
-    except OSError:
-        head = out = ""
+    # Reading the parameter's text makes FL call the plugin (GetName) at once: it serves a request with a new id
+    # there. A plugin that processes audio gets nothing else (FL doesn't pass the script's parameter changes to it).
+    plugins.getParamValueString(0, t, s)
+    head, out = _reply()
+    if head.strip() != "id %d" % rid:
+        # an older plugin build: move the parameter instead (FL calls ProcessParam only on a change; remember
+        # what we set, since a read right after a set still returns the old value)
+        last = _bridge.get("last")
+        if last is None:
+            last = plugins.getParamValue(0, t, s)
+            if last > 1:  # FL reports our plugin's parameter in its own units (0..65536)
+                last /= 65536.0
+        _bridge["last"] = 0.25 if last > 0.5 else 0.75
+        plugins.setParamValue(_bridge["last"], 0, t, s)
+        head, out = _reply()
     if head.strip() != "id %d" % rid:
         raise OpError("the flbridge plugin didn't answer")
     out = out.strip()
@@ -667,6 +677,40 @@ def _silence():
         with open(path, "wb") as f:
             f.write(hdr + b"\0" * (2 * frames))
     return path
+
+
+@op("meters", main=True)
+def op_meters(r):
+    """What the flbridge plugin hears where it sits (Master, after the effects before it, before the fader): RMS
+    (~300 ms) and peak per side, and a 20-band spectrum (40 Hz..16 kHz), all in dB."""
+    v = [int(x) / 10.0 for x in bridge("meters").split()]
+    out = {"rms": v[0:2], "peak": v[2:4], "bands": v[4:24]}
+    if len(v) >= 26:
+        out["renders"], out["ticks"] = int(v[24] * 10), int(v[25] * 10)
+    return out
+
+
+@op("listen.rec", main=True)
+def op_listen_rec(r):
+    """The plugin's listening recorder: action=start (frames of 100 ms from now on) or stop (writes listen.bin in
+    the script folder; returns the frame count). Used by `flbridge listen`."""
+    action = _need(r, "action")
+    if action not in ("start", "stop"):
+        raise OpError("action is start or stop")
+    v = bridge("rec " + action)
+    return {"frames": v[0] if action == "stop" and v else 0}
+
+
+@op("mixer.peaks")
+def op_mixer_peaks(r):
+    """Peak level of every insert in use right now (FL's meters, linear; 1.0 = 0 dBFS), as [L, R] by track index.
+    tracks= limits it to a list."""
+    want = r.get("tracks")
+    out = {}
+    for t in (want if want is not None else range(mixer.trackCount())):
+        if t == 0 or want is not None or mixer.getTrackName(t) != "Insert %d" % t:
+            out[t] = [round(mixer.getTrackPeaks(t, 0), 5), round(mixer.getTrackPeaks(t, 1), 5)]
+    return {"peaks": out}
 
 
 @op("project.path", main=True)

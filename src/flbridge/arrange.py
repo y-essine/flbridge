@@ -42,6 +42,13 @@ class ArrangeError(Exception):
     pass
 
 
+def _log(text: str) -> None:
+    try:
+        client.request({"local": "log", "text": text})
+    except Exception:  # noqa: BLE001 (the activity log is a nicety)
+        pass
+
+
 def item(pattern: int, track: int, tick: int, length: int) -> bytes:
     if not 1 <= track <= TRACKS:
         raise ArrangeError(f"track {track}: playlist tracks are 1..{TRACKS}")
@@ -193,6 +200,7 @@ def place(clips: list[dict], replace: bool = False, prefix: Path | None = None) 
     tmp = path.with_suffix(".flbridge-tmp")
     tmp.write_bytes(new)
     tmp.replace(path)
+    _log(f"arrange: {n} clip{'s' * (n != 1)} placed, reopening {path.name}")
     restart_fl(path, prefix)
     return {"project": str(path), "backup": str(backup), "added": n}
 
@@ -270,6 +278,7 @@ def new_project(name: str, prefix: Path | None = None) -> Path:
     if at is None:
         raise ArrangeError("unexpected template layout (no Master slots)")
     evs[at:at] = plugin  # a slot's plugin events come before its `98 <slot>`
+    _log(f"arrange: new project {name}")
     folder.mkdir(parents=True)
     dest.write_bytes(flfile.join(header, b"".join(flfile.encode(e, v) for e, v in evs)))
     restart_fl(dest, prefix)

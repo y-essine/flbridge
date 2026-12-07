@@ -159,6 +159,8 @@ Description=flbridge daemon (FL Studio control bridge; must start before FL)
 [Service]
 ExecStart={exe} daemon
 Restart=on-failure
+# the daemon starts the port holder (flbridge portd), which must outlive daemon restarts: FL stays bound to its ports
+KillMode=process
 
 [Install]
 WantedBy=default.target

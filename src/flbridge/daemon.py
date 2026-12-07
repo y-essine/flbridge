@@ -12,6 +12,10 @@ Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
   {"local": "sync"}                                -> re-read everything from FL now
   {"local": "bench", "n": 200, "size": 0}          -> round-trip benchmark
   {"local": "midi", "msgs": [[0xC0, 5], ...]}       -> send plain MIDI to FL (the selected channel gets it)
+  {"local": "log", "text": "..."}                   -> a line for the activity log
+
+Every op that changes something is also written, one line each, to activity.log in the FL script folder: the
+flbridge plugin's window shows the last ones.
 
 Requests are serialized (FL is single-threaded anyway). A request FL refuses with "operation unsafe at
 current time" is retried, first on FL's main thread, then with backoff up to ~1 s; ops are idempotent.
@@ -31,7 +35,33 @@ from .link import PORT_IN, PORT_OUT, Link
 
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "flbridge"
 SOCK = RUN / "daemon.sock"
-RETRY_DELAYS = (0, 0.02, 0.05, 0.1, 0.2, 0.5)  # after "unsafe": first retry goes to FL's main thread
+RETRY_DELAYS = (0, 0.02, 0.05, 0.1, 0.2, 0.5)
+# ops that only read: not written to the activity log the plugin's window shows
+QUIET = ("hello", "ping", "echo", "watch", "snapshot", "eval", "bridge.ping", "project.path", "meters")
+QUIET_SUFFIX = (".get", ".list", ".catalog", ".params", ".info", ".slots", ".selection")
+ACTIVITY_MAX = 64 * 1024
+
+
+def describe(req: dict, res: dict) -> str:
+    """One line for the activity log: the op and its short arguments, e.g. 'notes.add channel=8 pattern=2 notes=24'."""
+    parts = [req["op"]]
+    for k, v in req.items():
+        if k in ("op", "main", "timeout", "id"):
+            continue
+        if isinstance(v, (list, tuple)):
+            v = len(v)
+        elif isinstance(v, str):
+            v = v.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]  # a path: its file name
+            v = v if len(v) <= 24 else v[:23] + "~"
+        elif isinstance(v, float):
+            v = round(v, 3)
+        elif isinstance(v, dict):
+            continue
+        parts.append(f"{k}={v}")
+    line = " ".join(str(x) for x in parts)
+    if not res.get("ok"):
+        line = "x " + line + " : " + str(res.get("err", ""))[:40]
+    return line  # after "unsafe": first retry goes to FL's main thread
 POLL_CONNECTED, POLL_DISCONNECTED = 5.0, 1.0
 
 
@@ -77,6 +107,7 @@ class Daemon:
         self.started = time.time()
         self.counts = {"requests": 0, "retries": 0, "timeouts": 0, "events": 0, "syncs": 0}
         self.resync = asyncio.Event()
+        self.activity_path: Path | None = None
 
     # ------------------------------------------------------------ talking to FL (blocking, worker threads)
 
@@ -99,7 +130,28 @@ class Daemon:
                 req["main"] = True
             if attempt:
                 res["attempts"] = attempt + 1
+        op = req.get("op", "")
+        if op and op not in QUIET and not op.endswith(QUIET_SUFFIX):
+            self.activity(describe(req, res))
         return res
+
+    def activity(self, line: str) -> None:
+        """Append to activity.log in the FL script folder: the flbridge plugin's window shows the last lines."""
+        try:
+            if self.activity_path is None:
+                from .install import default_prefix, hardware_dir
+
+                self.activity_path = hardware_dir(default_prefix()) / "activity.log"
+            p = self.activity_path
+            if not p.parent.is_dir():
+                return
+            with p.open("a", encoding="utf-8") as f:
+                f.write(time.strftime("%H:%M:%S ") + line.replace("\n", " ")[:120] + "\n")
+            if p.stat().st_size > ACTIVITY_MAX:
+                keep = p.read_bytes()[-ACTIVITY_MAX // 4:]
+                p.write_bytes(keep[keep.find(b"\n") + 1:])
+        except OSError:
+            pass
 
     def bench(self, n: int = 200, size: int = 0) -> dict:
         rtts, vias, fails = [], {}, 0
@@ -221,6 +273,9 @@ class Daemon:
                     elif local == "bench":
                         kw = {k: int(req[k]) for k in ("n", "size") if k in req}
                         out = {"ok": True, "bench": await loop.run_in_executor(None, lambda: self.bench(**kw))}
+                    elif local == "log":  # a client's own line for the activity log (e.g. "arrange: 4 clips")
+                        self.activity(str(req["text"]))
+                        out = {"ok": True}
                     elif local == "midi":
                         self.link.send_midi(req["msgs"])
                         out = {"ok": True}
@@ -252,7 +307,7 @@ class Daemon:
         SOCK.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.handle, path=str(SOCK), limit=64 * 1024 * 1024)
         os.chmod(SOCK, 0o600)
-        print(f"flbridge daemon: ports '{PORT_IN}' / '{PORT_OUT}', socket {SOCK}", flush=True)
+        print(f"flbridge daemon: ports '{PORT_IN}' / '{PORT_OUT}' (held by flbridge portd), socket {SOCK}", flush=True)
         watcher = asyncio.create_task(self.watch_fl())
         try:
             async with server:

@@ -1,8 +1,8 @@
-"""The MIDI link to FL: owns the ALSA ports FL talks to and matches responses to requests.
+"""The MIDI link to FL: talks to FL through the port holder (ports.py) and matches responses to requests.
 
 Wine enumerates ALSA sequencer ports once, when FL first opens MIDI, and remembers each port's client:port
-address, and it only accepts input from the port it subscribed to. So the daemon must be running before FL
-starts and must not restart while FL runs.
+address, and it only accepts input from the port it subscribed to. So the ports live in their own process
+(`flbridge portd`, started on demand), which must be running before FL starts; the daemon can restart freely.
 
 Ports, as FL sees them: "flbridge - to-fl" (FL's MIDI input) and "flbridge - from-fl" (FL's MIDI output).
 """
@@ -14,22 +14,13 @@ import threading
 import time
 from collections.abc import Callable
 
-import rtmidi
-
 from . import wire
-
-PORT_IN, PORT_OUT = "flbridge - to-fl", "flbridge - from-fl"
+from .ports import PORT_IN, PORT_OUT, PortClient  # noqa: F401 (re-exported)
 
 
 class Link:
     def __init__(self, on_event: Callable[[dict], None]) -> None:
         self.on_event = on_event
-        api = rtmidi.API_LINUX_ALSA
-        self.out = rtmidi.MidiOut(api, name="flbridge")
-        self.out.open_virtual_port("to-fl")
-        self.inp = rtmidi.MidiIn(api, name="flbridge", queue_size_limit=4096)
-        self.inp.ignore_types(sysex=False, timing=True, active_sense=True)
-        self.inp.open_virtual_port("from-fl")
         # one lock for the ports and the codec state: callers send requests, the rtmidi thread sends ACKs
         self.lock = threading.RLock()
         # toward FL: FL (or Wine) sometimes loses incoming SysEx under load, and an ACK normally comes back in
@@ -41,7 +32,7 @@ class Link:
         self.pending: dict[int, tuple[threading.Event, list]] = {}
         self.next_id = 1
         self.errors: list[str] = []
-        self.inp.set_callback(self._on_midi)
+        self.ports = PortClient(self._on_midi)
         threading.Thread(target=self._resend_loop, name="flbridge-resend", daemon=True).start()
 
     def _resend_loop(self) -> None:
@@ -53,10 +44,11 @@ class Link:
 
     def stats(self) -> dict:
         return {"resent": self.outbox.resent, "dropped": self.outbox.dropped, "sending": len(self.outbox.pending),
-                "receiving": len(self.inbox.partial), "errors": self.errors[-5:]}
+                "receiving": len(self.inbox.partial), "errors": self.errors[-5:],
+                "holder_reconnects": self.ports.reconnects}
 
     def _write(self, frame: bytes) -> None:
-        self.out.send_message(frame)
+        self.ports.send(frame)
 
     def send_midi(self, msgs: list[list[int]]) -> None:
         """Plain MIDI messages to FL's input port. The script leaves them to FL, which plays them on the
@@ -65,12 +57,11 @@ class Link:
             for m in msgs:
                 if not m or not all(0 <= b <= 255 for b in m) or m[0] < 0x80 or m[0] >= 0xF0:
                     raise ValueError(f"not a channel MIDI message: {m}")
-                self.out.send_message(bytes(m))
+                self.ports.send(bytes(m))
 
-    # rtmidi thread
-    def _on_midi(self, msg, _data) -> None:
+    # the port holder's reader thread
+    def _on_midi(self, raw: bytes) -> None:
         t = time.perf_counter_ns()
-        raw = msg[0]
         if not raw or raw[0] != 0xF0:
             return
         try:

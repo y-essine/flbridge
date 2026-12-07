@@ -26,7 +26,7 @@ Conclusions:
 - AF_UNIX works across the sandbox boundary (the wine-staging ws2_32-af_unix patchset is in this build), at
   ~50 us per round trip: the native plugin's link to the daemon.
 - Wine sees the hub's ports as `flbridge - to-fl` and `flbridge - from-fl`, enumerated once at process start:
-  the hub must run before FL and must not restart while FL runs (a restarted client gets a new ALSA address).
+  the hub must run before FL and must not restart while FL runs (a restarted client gets a new ALSA address). Later solved by `flbridge portd`, which holds the ports for the daemon.
 
 ## To measure with FL
 - Which callbacks fire (OnIdle on FL 2026?), on which thread, and the round trip in `idle` / `wake` / `direct`

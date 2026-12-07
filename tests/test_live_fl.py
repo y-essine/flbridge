@@ -201,7 +201,9 @@ def test_mixer_db():
 
 def test_mixer_slot_mix_and_enable():
     slots = ok("mixer.slots", track=0)["slots"]
-    s = next(x for x in slots if x["name"] != "flbridge")
+    s = next((x for x in slots if x["name"] != "flbridge"), None)
+    if s is None:
+        pytest.skip("the open project's Master has no effect besides flbridge")
     assert ok("mixer.slot", track=0, slot=s["slot"], mix=0.5)["mix"] == 0.5
     assert ok("mixer.slot", track=0, slot=s["slot"], enabled=False)["enabled"] is False
     time.sleep(0.15)
