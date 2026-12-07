@@ -18,7 +18,7 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   stand-in for FL, and Winelib test programs (`spike/`).
 - Measured (details in [docs/spike.md](docs/spike.md)): SysEx through Wine 0.036 ms p50 (3 KB frame 0.29 ms),
   Winsock AF_UNIX from Wine to Linux 0.052 ms p50, zero losses. Wine adds nothing measurable.
-- `fl` launcher (fl-studio-linux, uncommitted): one sandbox per prefix (`FL_PREFIX` runs beside the main FL),
+- `fl` launcher ([fl-studio-linux](https://github.com/y-essine/fl-studio-linux)): one sandbox per prefix (`FL_PREFIX` runs beside the main FL),
   `FL_QUANTUM=0` leaves PipeWire alone. Prefix at: `~/.local/share/wineprefixes/fl-studio`,
   user data `~/Music/FL`.
 - Spike with FL 26.1.7 (2026-12-07, [docs/spike.md](docs/spike.md#with-fl-2026-12-07-fl-studio-producer-edition-2617-build-5654-scripting-api-45)):

@@ -1,7 +1,7 @@
 [project]
 name = "flbridge"
 version = "0.1.0"
-description = "Low-latency control bridge for FL Studio (Linux/Wine first): daemon, MCP server, in-FL script, native plugin"
+description = "Low-latency control bridge for FL Studio on Linux (Wine): daemon, in-FL script, native plugin, sound tools"
 authors = [{ name = "y-essine" }]
 requires-python = ">=3.12"
 dependencies = [
