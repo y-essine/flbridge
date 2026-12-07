@@ -19,19 +19,45 @@ Claude (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
 - Measured (details in [docs/spike.md](docs/spike.md)): SysEx through Wine 0.036 ms p50 (3 KB frame 0.29 ms),
   Winsock AF_UNIX from Wine to Linux 0.052 ms p50, zero losses. Wine adds nothing measurable.
 - `fl` launcher (fl-studio-linux, uncommitted): one sandbox per prefix (`FL_PREFIX` runs beside the main FL),
-  `FL_QUANTUM=0` leaves PipeWire alone. Trial prefix created: `~/.local/share/wineprefixes/fl-trial`,
-  user data `~/Music/FL-trial`.
+  `FL_QUANTUM=0` leaves PipeWire alone. Prefix at: `~/.local/share/wineprefixes/fl-studio`,
+  user data `~/Music/FL`.
+- Spike with FL 26.1.7 (2026-12-07, [docs/spike.md](docs/spike.md#with-fl-2026-12-07-fl-studio-producer-edition-2617-build-5654-scripting-api-45)):
+  round trip 0.41 ms p50 served from OnSysEx (direct), 0.49 ms via wake CC, ~50 ms via OnIdle (which does fire);
+  OnSysEx/OnMidiMsg run on FL's MIDI thread and the API works there. The script's Python has socket/threading
+  (no ctypes). Bursts over ~4-6 KB overflow ALSA's 200-cell input pools: big messages need flow control.
+  Registry assignment works with `Type=-3`.
+- Control plane (2026-12-07, [docs/control-plane.md](docs/control-plane.md)): `flbridge daemon` (live state mirror,
+  change events, request queue with retries, reconnects when FL restarts), `flbridge install` (script + registry),
+  37 ops (transport, tempo, mixer incl. routing/EQ, channels incl. steps, plugin params, patterns, batch), windowed
+  SysEx with ACKs and resends (no failed requests under load; 300 KB messages tested with the stand-in).
+  Ping 0.09 ms p50; 16 live tests against FL.
+- **More ops + native plugin** (2026-12-07): playlist tracks, markers, selection; mixer slots (mix, enable),
+  dB setter; plugin catalog. A no-CRT FL effect plugin (`plugin/`, built with clang-cl against Wine's headers)
+  relays host calls the script can't make: piano-roll notes, generator loading, effects into mixer slots, audio
+  clips. FL's limits found on the way are in docs/control-plane.md.
+
+- **Plugin adapters** (2026-12-07, [docs/adapters.md](docs/adapters.md)): load any of a plugin's internal
+  presets by writing its VST state. First: Roland Cloud JV-1080, all 640 patches (`flbridge jv1080 load 4
+  "PR-D 005"`), checked equal to the plugin's own saves. Plain MIDI from the daemon to FL.
+
+- **Channels and arrangement** (2026-12-07): `channels.add` (a channel with any plugin/preset, via a silent
+  audio clip), `flbridge arrange place` (pattern clips on the playlist, by editing the saved project and
+  restarting FL), an FL 26 project parser that round-trips all 177 projects on disk.
+
+- **First tracks** (2026-12-07): a 90s news intro and a city pop instrumental, composed and mixed entirely
+  by script (JV-1080 + sample-kit channels, per-insert EQ, buses, sends, velocities), with `arrange new` for
+  fresh projects. Found on the way: note velocities were all 0 (SDK struct types), audio needs a Sampler.
 
 ## Next
-1. **Finish the spike with FL** (needs the 1.1 GB FL trial installer in `~/Downloads/fl-trial/`): install into
-   the trial prefix, assign the script to the flbridge ports (registry `HKCU\Software\Image-Line\FL Studio 26\
-   Devices\MIDI input|output`), then measure: which callbacks fire and on which thread, round trip in
-   idle / wake / direct modes, largest SysEx frame FL accepts, `flbridge call probe`.
-2. **Control plane**: daemon with a live state mirror and change events, request queue with retries for FL's
-   "operation unsafe at current time", installer that writes the MIDI assignment; ops for transport, tempo,
-   mixer (levels, EQ, routing, sends, slots), channels, plugin params, patterns (port geezoria's catalogue).
-3. **MCP server**: thin client on the daemon; granular tools plus a "run Python against `fl`" tool.
-4. **Native plugin** (FL SDK, user-supplied, never vendored; built with clang-cl + xwin): AF_UNIX link,
-   notes into any pattern/channel, preset-based effect/instrument loading, render capture.
-5. **Extras**: plugin profiles (named parameter maps, e.g. JV-1080), arrangement via FL's recording,
-   a control app.
+1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover Claude for now): thin client on
+   the daemon; granular tools plus a "run Python against `fl`" tool.
+2. **Control plane, what's left**: undo; port what's left of geezoria's catalogue; exercise the "unsafe"
+   retry path; a way round the channel rack's group filter (UI navigation?).
+3. **Native plugin, more**: ears, by the plugin itself: it sits on the master, so it can measure what it hears
+   (loudness, peaks, spectrum per section) and record it to a file (a render with no dialog); a UI showing the
+   link, the ops as they run and those meters; read notes back from saved projects (event 224 decodes);
+   a 12-bit/low-rate "90s sampler" effect. Project file edits beyond clips (automation, time signature).
+4. **More adapters**: the plugins you use most (the method in docs/adapters.md takes about an hour and two
+   clicks per plugin); a generic "capture this sound" (save, extract the state, store it under a name) for
+   plugins without readable banks; expansion banks for the JV.
+5. **Extras**: plugin profiles (named parameter maps), arrangement via FL's recording, a control app.
