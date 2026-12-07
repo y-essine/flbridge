@@ -215,11 +215,13 @@ def op_loop(r):
 def op_seek(r):
     """Move the song position: one of ms=, seconds=, bars= (1-based, like FL's display), ticks=, or pos= (0..1
     of the song)."""
-    for key, mode in (("ms", "SONGLENGTH_MS"), ("seconds", "SONGLENGTH_S"), ("bars", "SONGLENGTH_BARS"),
-                      ("ticks", "SONGLENGTH_ABSTICKS")):
+    if "bars" in r:  # through ticks: FL's own bar mode can land bars off (bar 13 -> 22 seen, FL 26.1.7)
+        transport.setSongPos(int(round(max(0.0, float(r["bars"]) - 1) * 4 * general.getRecPPQ())),
+                             midi.SONGLENGTH_ABSTICKS)
+        return op_transport_get(r)
+    for key, mode in (("ms", "SONGLENGTH_MS"), ("seconds", "SONGLENGTH_S"), ("ticks", "SONGLENGTH_ABSTICKS")):
         if key in r:
-            value = max(0, r[key] - 1) if key == "bars" else r[key]
-            transport.setSongPos(value, getattr(midi, mode))
+            transport.setSongPos(r[key], getattr(midi, mode))
             return op_transport_get(r)
     transport.setSongPos(float(_need(r, "pos")))
     return op_transport_get(r)

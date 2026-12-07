@@ -82,7 +82,8 @@ def record(start_bar: float = 1, bars: float | None = None, poll: float = 0.1, t
     seconds = bars * 240.0 / bpm  # 4/4
     tracks = _inserts()
     vol = float(_ev("mixer.getTrackVolume(0)"))
-    was_song, pos = state["loop"] == "song", float(_ev("transport.getSongPos()"))
+    # read the mode from FL itself: the mirror can be stale (a mode set by eval), and a wrong guess flips it
+    was_song, pos = bool(_ev("transport.getLoopMode()")), float(_ev("transport.getSongPos()"))
     RESTORE.parent.mkdir(parents=True, exist_ok=True)
     RESTORE.write_text(json.dumps({"volume": vol}))
     peaks: list[tuple[float, dict]] = []
@@ -107,9 +108,13 @@ def record(start_bar: float = 1, bars: float | None = None, poll: float = 0.1, t
         try:
             _ev("transport.stop()")
         finally:
-            _ev(f"mixer.setTrackVolume(0, {vol})")
+            for _ in range(5):  # put the fader back, and check it took
+                _ev(f"mixer.setTrackVolume(0, {vol})")
+                if abs(float(_ev("mixer.getTrackVolume(0)")) - vol) < 0.01:
+                    break
+                time.sleep(0.2)
             RESTORE.unlink(missing_ok=True)
-            if not was_song:
+            if bool(_ev("transport.getLoopMode()")) != was_song:
                 _ev("transport.setLoopMode()")
             _ev(f"transport.setSongPos({pos})")
     rate, frame_len, frames = read_frames(hardware_dir(default_prefix()) / "listen.bin")
