@@ -1,10 +1,10 @@
 # flbridge roadmap
 
-Low-latency control of FL Studio (mixer, channels, plugins, tempo, notes) from Claude, apps and controllers.
+Low-latency control of FL Studio (mixer, channels, plugins, tempo, notes) from agents, apps and controllers.
 Linux/Wine first. Reuses ideas and MIT code from geezoria/FLStudioMCP and origami-research/fl-studio-agent.
 
 ```
-Claude (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket, live state mirror)
+agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket, live state mirror)
         SysEx over ALSA MIDI ──▶ in-FL controller script   (mixer, routing, params, tempo, patterns)
         AF_UNIX via Wine     ──▶ native FL plugin (FL SDK) (notes, effect/instrument loading, render capture)
 ```
@@ -49,7 +49,7 @@ Claude (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   fresh projects. Found on the way: note velocities were all 0 (SDK struct types), audio needs a Sampler.
 
 ## Next
-1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover Claude for now): thin client on
+1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
    the daemon; granular tools plus a "run Python against `fl`" tool.
 2. **Control plane, what's left**: undo; port what's left of geezoria's catalogue; exercise the "unsafe"
    retry path; a way round the channel rack's group filter (UI navigation?).

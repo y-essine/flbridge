@@ -122,7 +122,7 @@ restarts FL with it (~17 s; the daemon stays up). `FLBRIDGE_FL_START` is the com
 - FL reports the bridge plugin's parameter in its own units (0..65536) and a value read right after a set is
   the old one: the script remembers the value it set and reads only after `reload`.
 - Testing: a screenshot of FL on a hidden workspace shows a stale frame (it doesn't repaint there); show the
-  window (on Claude's workspace) before `cc-win shot`.
+  window (on the agent's own workspace) before `cc-win shot`.
 
 ## Measured (Ryzen 5 5500U, FL hidden, machine otherwise idle)
 
