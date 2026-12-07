@@ -22,7 +22,8 @@ What it does today:
 - **Sounds:**
   - **Parameters:** set any plugin parameter by the value it shows, e.g. `"6 kHz"`, `"-6 dB"` or `"Large Hall"`.
   - **Presets:** search FL's ~7,600 presets and load one by name.
-  - **Adapters:** load a plugin's internal patches by writing its saved state (all 640 JV-1080 patches today).
+  - **Adapters:** load a plugin's internal patches by writing its saved state: all 640 JV-1080 patches, 1,056
+    Dexed (DX7) voices and 3,008 Surge XT patches, by name.
   - **The lab:** a toolkit for building new adapters.
 - **Native plugin** (`plugin/`): a no-CRT FL effect built on Linux with clang-cl. It carries the host calls the
   scripting API lacks, a small hardware-style window with meters and the operations as they run, and a

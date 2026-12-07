@@ -60,6 +60,12 @@ Sounds: parameters, presets, adapters (docs/adapters.md). TARGET: a channel ("9"
   flbridge jv1080 load CHANNEL|new PATCH  put the JV-1080 with PATCH ("PR-D 005", "PR-D:5" or a name) on
                                      CHANNEL, or on a new channel
   flbridge jv1080 template [--refresh]  the saved JV state used as the template (found in your FL files)
+  flbridge dexed voices [MATCH]      Dexed's voices, from every cartridge (~1,000), e.g. flbridge dexed voices rhodes
+  flbridge dexed load new VOICE      a new channel with Dexed playing VOICE ("DL RHODES4", "SynprezFM_08:1")
+  flbridge surge patches [MATCH]     Surge XT's patches (~3,000), e.g. flbridge surge patches brass
+  flbridge surge load CHANNEL|new PATCH  Surge XT with PATCH ("Vocal Lead", "Brass/OB-8 Jump") on a channel
+                                     (VST3 adapters take their template from a state the plugin saved: add the
+                                     plugin to a project and save it once)
 """
 
 from __future__ import annotations
@@ -275,6 +281,24 @@ def main() -> None:
                     sys.exit("usage: flbridge jv1080 patches [MATCH] | load CHANNEL PATCH | template [--refresh]")
             except jv1080.AdapterError as e:
                 sys.exit(f"jv1080: {e}")
+        elif cmd in ("dexed", "surge"):
+            from .adapters import dexed, surge, vst3
+
+            mod = dexed if cmd == "dexed" else surge
+            sub = rest[0] if rest else ("voices" if cmd == "dexed" else "patches")
+            try:
+                if sub in ("voices", "patches"):
+                    for v in mod.voices(" ".join(rest[1:]) or None) if cmd == "dexed" else \
+                            mod.patches(" ".join(rest[1:]) or None):
+                        print(f"{v['cartridge']}:{v['program'] + 1}  {v['name']}" if cmd == "dexed"
+                              else surge.describe(v))
+                elif sub == "load" and len(rest) >= 3:
+                    _print(mod.load(None if rest[1] == "new" else int(rest[1]), " ".join(rest[2:])))
+                else:
+                    sys.exit(f"usage: flbridge {cmd} {'voices' if cmd == 'dexed' else 'patches'} [MATCH] | "
+                             f"load {'new' if cmd == 'dexed' else 'CHANNEL|new'} SOUND")
+            except vst3.AdapterError as e:
+                sys.exit(f"{cmd}: {e}")
         elif cmd == "status":
             _print(client.request({"local": "status"}))
         elif cmd == "bench":

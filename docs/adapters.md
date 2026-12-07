@@ -70,11 +70,31 @@ VST3s are stored differently from VST2s, and the lab reads both:
   `flfile.find_vst_states` now reads the wrapper events by name (record 54) instead of scanning for the magic.
 - **State:** a ~100-byte header from FL, then the plugin's own data (for JUCE plugins, XML), then a few hundred
   bytes more. `lab diff` reports it as `xml at byte 100` and diffs the XML.
-- **Dexed** saves its whole cartridge in its state. Inside the 182 `PARAM`s comes
-  `<cartridge program="N" voiceName="..." sysex="BASE64"/>`: the 32-voice DX7 bank as base64 SysEx, and the
-  selected voice. An adapter writes any `.syx` cartridge (`Documents/DigitalSuburban/Dexed/Cartridges`, 33 of
-  them) and a program number there. That's about 1,000 voices by name. Its 32 FL presets are the current
-  cartridge's voices (`plugins.getName(..., FPN_Preset, i)`).
+
+### VST3 adapters: Dexed and Surge XT (src/flbridge/adapters/vst3.py, dexed.py, surge.py)
+
+An FL VST3 state is an 80-byte header, then blocks of `u32 type, u64 size, data`. Type 3 is the plugin's own
+component state, and type 4 is a list of parameter ids with no values, so it never overrides the sound.
+`vst3.py` swaps the component of a state the plugin saved on this machine (its template, cached in
+`~/.cache/flbridge/vst3/`) and loads the result as a preset.
+
+- **Dexed** (`flbridge dexed voices rhodes`, `flbridge dexed load new "DL RHODES4"`): its state is JUCE XML.
+  The playing voice is held as ~180 `PARAM`s, next to `<cartridge program= voiceName= sysex=BASE64/>`, the
+  whole 32-voice DX7 bank. A voice is loaded by writing its cartridge there and its parameters, unpacked from
+  the DX7 packed format (VMEM), into the PARAMs. Values are the DX7's own except three: detune is raw − 7,
+  algorithm raw + 1, transpose raw − 24 (checked against a state Dexed saved). It reads every `.syx` under
+  `Documents/DigitalSuburban/Dexed/Cartridges` (33 cartridges, 1,056 voices; `FLBRIDGE_DEXED_CARTRIDGES` adds
+  folders).
+  **Only into a new channel.** Loading a state into a Dexed that is already running, or reopening its editor
+  (`channels.showEditor`), leaves FL's main thread spinning inside `dexed.vst3` under Wine. It doesn't
+  recover; FL has to be killed. A new channel loads in about 1 s.
+- **Surge XT** (`flbridge surge patches brass`, `flbridge surge load new "Vocal Lead"`): a `.fxp` patch is a
+  60-byte VST2 program header around Surge's patch chunk (`sub3` + XML + wavetables), which is exactly
+  Surge's VST3 component state. It reads the factory, third-party and user patches (3,008) and loads into a new
+  or existing channel, in about 1.5 s. The patch XML is readable, so patches can be chosen by what's in them:
+  mono or poly, portamento, LFO to pitch (vibrato) and its delay, velocity routings, envelope times (log2
+  seconds).
+- A VST3 load takes seconds, past the daemon's 2 s default: the adapters wait up to 30 s.
 
 ## Making an adapter for another plugin: the lab
 

@@ -53,6 +53,11 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   the song with the Master fader down and reports loudness (LUFS), sections, spectrum, insert and reverb levels
   and the ring-out. The MIDI ports moved to `flbridge portd`, so the daemon restarts without restarting FL.
 
+- **Third-party instruments** (2026-12-07): Dexed (1,056 DX7 voices) and Surge XT (3,008 patches) by name,
+  through a VST3 state framing shared by both. A second city pop take with them, played rather than
+  programmed: one shared swing, each part in its own pocket, a brass section of four "players", a singing
+  lead with slurs, scoops and falls.
+
 ## Next
 1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
    the daemon; granular tools plus a "run Python against `fl`" tool.
@@ -64,7 +69,6 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
    the plugin on an insert); read notes back from saved projects (event 224 decodes); a 12-bit/low-rate "90s
    sampler" effect. Project file edits beyond clips (automation, time signature).
 5. **More adapters**: the lab (`flbridge lab`), parameters by value and the preset library are done; next, the
-   plugins you use most (Dexed first: its state carries a whole cartridge, see docs/adapters.md; then Surge XT's
-   3,000 patches); a generic "capture this sound" (save, extract the state, store it under a name) for
+   plugins you use most (Dexed and Surge XT are done: any DX7 voice, any Surge patch); a generic "capture this sound" (save, extract the state, store it under a name) for
    plugins without readable banks; expansion banks for the JV.
 6. **Extras**: plugin profiles (named parameter maps), arrangement via FL's recording, a control app.
