@@ -19,5 +19,5 @@ clang-cl --target=x86_64-pc-windows-msvc /c /O2 /GS- /GR- /EHs-c- /Zl /W3 /std:c
 LIBS="$WINE/lib/wine/x86_64-windows"
 "$LLD" /nologo /dll /machine:x64 /nodefaultlib /entry:DllMain /subsystem:windows \
   /out:"$OUT/flbridge_x64.dll" "$OUT/flbridge_plugin.obj" \
-  "$LIBS/libkernel32.a" "$LIBS/libshell32.a" "$LIBS/libuser32.a"
+  "$LIBS/libkernel32.a" "$LIBS/libshell32.a" "$LIBS/libuser32.a" "$LIBS/libgdi32.a"
 echo "$OUT/flbridge_x64.dll"

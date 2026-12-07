@@ -2,8 +2,9 @@
 //
 // Drop it into any mixer slot (Master slot 10 is a good place). The flbridge controller script, running in
 // the same FL process, writes a request into <Documents>\Image-Line\FL Studio\Settings\Hardware\flbridge\
-// plugin_req.txt, then changes this plugin's parameter 0 ("request") with plugins.setParamValue(); the plugin
-// runs the request from ProcessParam and writes plugin_res.txt, which the script reads back.
+// plugin_req.txt, then reads this plugin's parameter 0 as text (plugins.getParamValueString): FL calls GetName
+// at once, the plugin runs the request there and writes plugin_res.txt, which the script reads back. (FL gives
+// an effect no parameter changes from scripts; a change of parameter 0 still serves, for older scripts.)
 //
 // Requests (text, one per file), after a first line "id <n>" that the reply's first line repeats (FL's
 // Python sandbox can't delete files, so the script tells a fresh reply from a stale one by its id):
@@ -17,8 +18,12 @@
 //   projpath         -> FHD_GetProjDataPath: "ok text <path>"
 //   midi <port> <status> <data1> <data2> [...]  -> MIDIOut: to the plugins whose MIDI input port is <port>
 //                                                  (how FL's MIDI Out drives a VST, program change included)
+//   meters           -> "ok text <rms L> <rms R> <peak L> <peak R> <20 bands> <renders> <idles>" (dB x 10)
 //   ping
 // Result: "ok <host result>" or "err <message>".
+//
+// It is also an effect: it passes its input through untouched and measures it (peak, RMS, a 20-band spectrum),
+// and its window (ui.h) shows those meters and the last ops from activity.log (the daemon appends one line per op).
 //
 // Built without a C runtime (clang-cl + Wine's headers and import libs + lld-link): see plugin/build.sh.
 // The SDK header comes from Image-Line's FL Studio SDK (third_party/flsdk, not in git).
@@ -26,6 +31,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <string.h>
+#include <xmmintrin.h>
 
 #include "fp_plugclass.h"
 
@@ -187,10 +193,13 @@ static char *to_ansi(const char *utf8) {
     return a;
 }
 
+#include "dsp.h"
+#include "ui.h"
+
 // ------------------------------------------------------------------ the plugin
 
 static TFruityPlugInfo g_info = {
-    CurrentSDKVersion, (char *)"flbridge", (char *)"flbridge", FPF_Type_Visual | FPF_NoWindow | FPF_MIDIOut, 1, 0, 0, 0, {0},
+    CurrentSDKVersion, (char *)"flbridge", (char *)"flbridge", FPF_Type_Effect | FPF_MIDIOut, 1, 0, 0, 0, {0},
 };
 
 // FL reads a TNotesParams after FHD_AddNotesToPR has returned (freeing it at once lost notes, seen on 26.1.7):
@@ -200,8 +209,11 @@ static const int KEEP = 16;
 class TBridge : public TFruityPlug {
 public:
     TFruityPlugHost *host;
+    Meters meters;
+    Ui ui;
     int value = 0;
     int served = 0;
+    long long last_id = -1;  // the request served last: each is served once, whichever call brings it
     void *keep[KEEP] = {};
     int keep_next = 0;
 
@@ -212,6 +224,7 @@ public:
     }
 
     ~TBridge() {
+        ui.destroy();
         for (int i = 0; i < KEEP; i++)
             if (keep[i]) HeapFree(heap(), 0, keep[i]);
     }
@@ -220,18 +233,33 @@ public:
         HostTag = tag;
         Info = &g_info;
         EditorHandle = 0;
-        h->Dispatcher(HostTag, FHD_WantIdle, 0, 0);
+        h->Dispatcher(HostTag, FHD_WantIdle, 0, 2);  // 2: always (0 disables it)
         h->Dispatcher(HostTag, FHD_ActivateMIDI, 0, 0);
     }
 
-    intptr_t _stdcall Dispatcher(intptr_t ID, intptr_t Index, intptr_t Value) override { return 0; }
-    void _stdcall Idle_Public() override {}
+    intptr_t _stdcall Dispatcher(intptr_t ID, intptr_t Index, intptr_t Value) override {
+        if (ID == FPD_ShowEditor) {
+            ui.show((HWND)Value, &meters);
+            EditorHandle = ui.hwnd;
+        } else if (ID == FPD_SetSampleRate && Value > 0) {
+            meters.set_rate((float)Value);
+        }
+        return 0;
+    }
+    void _stdcall Idle_Public() override {
+        meters.tick();
+        ui.tick(served);
+        if (EditorHandle && !IsWindow(EditorHandle)) EditorHandle = 0;  // never point FL at a dead window
+    }
     void _stdcall SaveRestoreState(IStream *Stream, BOOL Save) override {}
 
     void _stdcall GetName(int Section, int Index, int Value, char *Name) override {
         Name[0] = 0;
         if (Section == FPN_Param && Index == 0) lstrcpyA(Name, "request");
         else if (Section == FPN_ParamValue && Index == 0) {
+            // FL asks for this text when the script reads it (plugins.getParamValueString): the request trigger
+            // for an effect, which gets no parameter changes from scripts
+            serve();
             Buf b; b.puts("served "); b.puti(served);
             lstrcpyA(Name, b.p);
         }
@@ -250,7 +278,10 @@ public:
         return value;
     }
 
-    void _stdcall Eff_Render(PWAV32FS Src, PWAV32FS Dst, int Length) override {}
+    void _stdcall Eff_Render(PWAV32FS Src, PWAV32FS Dst, int Length) override {
+        if (Dst != Src) memcpy(Dst, Src, sizeof(TWAV32FS) * Length);  // pass through, untouched
+        meters.feed((const float *)Src, Length);
+    }
     void _stdcall Gen_Render(PWAV32FS Dst, int &Length) override {}
     TVoiceHandle _stdcall TriggerVoice(PVoiceParams VoiceParams, intptr_t SetTag) override { return 0; }
     void _stdcall Voice_Release(TVoiceHandle Handle) override {}
@@ -269,24 +300,20 @@ public:
     }
 
     void serve() {
-        served++;
-        Buf res;
         char *req = read_file(L"plugin_req.txt");
-        if (!req) {
-            res.puts("err no request file");
-            reply(res);
-            return;
-        }
+        if (!req) return;
+        long long id = -1;
         const char *cmd = req;
         if (starts(req, "id")) {
             const char *t = req + 2;
-            long long id = 0;
             next_int(&t, &id);
-            res.puts("id ");
-            res.puti(id);
-            res.puts("\n");
             cmd = next_line(req);
         }
+        if (id >= 0 && id == last_id) { HeapFree(heap(), 0, req); return; }  // already answered
+        last_id = id;
+        served++;
+        Buf res;
+        if (id >= 0) { res.puts("id "); res.puti(id); res.puts("\n"); }
         serve_cmd(cmd, res);
         HeapFree(heap(), 0, req);
         reply(res);
@@ -307,6 +334,29 @@ public:
             res.puti(r);
             retain(a);  // same caution for the file name
             HeapFree(heap(), 0, u8);
+        } else if (starts(req, "rec start")) {  // the listening recorder (dsp.h): one frame per 100 ms
+            meters.rec_start();
+            res.puts(meters.rec.on ? "ok 1" : "err no memory for the recorder");
+        } else if (starts(req, "rec stop")) {  // writes listen.bin: "FBL1", rate, frame length, count, frames
+            int n = meters.rec_stop();
+            size_t bytes = 16 + sizeof(float) * FRAME_VALUES * (size_t)n;
+            char *buf = (char *)HeapAlloc(heap(), 0, bytes);
+            if (!buf) { res.puts("err no memory"); }
+            else {
+                int head[4] = {0x314C4246, (int)meters.rate, meters.rec.frame_len, n};
+                memcpy(buf, head, 16);
+                if (n) memcpy(buf + 16, meters.rec.frames, bytes - 16);
+                write_file(L"listen.bin", buf, bytes);
+                HeapFree(heap(), 0, buf);
+                res.puts("ok ");
+                res.puti(n);
+            }
+        } else if (starts(req, "meters")) {
+            res.puts("ok text ");
+            float v[4] = {meters.rms_db[0], meters.rms_db[1], meters.peak_db[0], meters.peak_db[1]};
+            for (int i = 0; i < 4; i++) { res.puti((long long)(v[i] * 10)); res.puts(" "); }
+            for (int i = 0; i < BANDS; i++) { res.puti((long long)(meters.band_db[i] * 10)); res.puts(" "); }
+            res.puti(meters.renders); res.puts(" "); res.puti(meters.ticks);
         } else if (starts(req, "projpath")) {
             const char *path = (const char *)host->Dispatcher(HostTag, FHD_GetProjDataPath, 0, 0);
             res.puts("ok text ");
@@ -390,4 +440,7 @@ extern "C" __declspec(dllexport) TFruityPlug *_stdcall CreatePlugInstance(TFruit
     return new TBridge(Tag, Host);
 }
 
-extern "C" BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }
+extern "C" BOOL WINAPI DllMain(HINSTANCE h, DWORD, LPVOID) {
+    g_inst = h;
+    return TRUE;
+}
