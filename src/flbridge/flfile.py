@@ -109,7 +109,24 @@ def with_state(preset: bytes, state: bytes, midi_in: int | None = None) -> bytes
 
 
 def find_vst_states(b: bytes, name: str) -> list[bytes]:
-    """The states (record 53) of every VST called `name` in an FL file, in file order."""
+    """The states (record 53) of every VST called `name` (record 54) in an FL file, in file order: VST2 and VST3
+    alike (a VST3's wrapper has class 8 in record 50 and its class id in 52, no "1sdV" magic). Reads the wrapper
+    events; files that don't parse as FL events fall back to a byte scan for VST2 wrappers."""
+    try:
+        if b[:4] == b"FLhd":
+            want, found = name.encode(), []
+            for eid, val in events(split(b)[1]):
+                if eid == WRAPPER:
+                    recs = dict(records(val)[1])
+                    if recs.get(54) == want and 53 in recs:
+                        found.append(recs[53])
+            return found
+    except Exception:  # noqa: BLE001 - malformed or unknown: the byte scan below
+        pass
+    return _scan_vst2_states(b, name)
+
+
+def _scan_vst2_states(b: bytes, name: str) -> list[bytes]:
     out = []
     want = name.encode()
     start = 0
@@ -144,6 +161,6 @@ def scan_vst_states(paths: list[Path], name: str) -> list[tuple[Path, bytes]]:
                 b = f.read_bytes()
             except OSError:
                 continue
-            if b[:4] == b"FLhd" and b"1sdV" in b:
+            if b[:4] == b"FLhd" and name.encode() in b:
                 found += [(f, s) for s in find_vst_states(b, name)]
     return found

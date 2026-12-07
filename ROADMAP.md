@@ -48,16 +48,23 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   by script (JV-1080 + sample-kit channels, per-insert EQ, buses, sends, velocities), with `arrange new` for
   fresh projects. Found on the way: note velocities were all 0 (SDK struct types), audio needs a Sampler.
 
+- **Plugin window and ears** (2026-12-07): the plugin became a pass-through effect with a window in a
+  hardware-instrument style (spectrum, meters, the ops as they run) and a recorder; `flbridge listen` plays
+  the song with the Master fader down and reports loudness (LUFS), sections, spectrum, insert and reverb levels
+  and the ring-out. The MIDI ports moved to `flbridge portd`, so the daemon restarts without restarting FL.
+
 ## Next
 1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
    the daemon; granular tools plus a "run Python against `fl`" tool.
 2. **Control plane, what's left**: undo; port what's left of geezoria's catalogue; exercise the "unsafe"
    retry path; a way round the channel rack's group filter (UI navigation?).
-3. **Native plugin, more**: ears, by the plugin itself: it sits on the master, so it can measure what it hears
-   (loudness, peaks, spectrum per section) and record it to a file (a render with no dialog); a UI showing the
-   link, the ops as they run and those meters; read notes back from saved projects (event 224 decodes);
-   a 12-bit/low-rate "90s sampler" effect. Project file edits beyond clips (automation, time signature).
-4. **More adapters**: the plugins you use most (the method in docs/adapters.md takes about an hour and two
-   clicks per plugin); a generic "capture this sound" (save, extract the state, store it under a name) for
+3. **Plugin dev tools**: the headless test host is done (`flbridge plugin test`); next, live reload in FL (a
+   fixed loader DLL that swaps the real one, LockMix around the swap).
+4. **Native plugin, more**: record the master to a WAV (a render with no dialog); per-insert ears (a copy of
+   the plugin on an insert); read notes back from saved projects (event 224 decodes); a 12-bit/low-rate "90s
+   sampler" effect. Project file edits beyond clips (automation, time signature).
+5. **More adapters**: the lab (`flbridge lab`), parameters by value and the preset library are done; next, the
+   plugins you use most (Dexed first: its state carries a whole cartridge, see docs/adapters.md; then Surge XT's
+   3,000 patches); a generic "capture this sound" (save, extract the state, store it under a name) for
    plugins without readable banks; expansion banks for the JV.
-5. **Extras**: plugin profiles (named parameter maps), arrangement via FL's recording, a control app.
+6. **Extras**: plugin profiles (named parameter maps), arrangement via FL's recording, a control app.

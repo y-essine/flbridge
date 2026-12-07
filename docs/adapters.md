@@ -36,16 +36,68 @@ How it works (src/flbridge/adapters/jv1080.py):
 - Checked: built states for PR-C 017 and PR-E 100 equal the plugin's own saves on all 2,101 patch keys
   (PR-E 100 was not used for learning); the display shows the patch and its category.
 
-## Making an adapter for another plugin
+## Before an adapter: parameters and presets
 
-1. Find where the plugin keeps its sounds (bank/preset files, an install folder) and whether they're readable.
-2. Get its state: put it in a project, pick a sound, `transport.globalTransport(FPT_Save)` (the script can save
-   the open project), and read the state with `flfile.find_vst_states(bytes, "<plugin name>")`.
-3. Diff: pick another sound in the plugin's UI (one click by a person), save again, compare. What changes is the
-   selection and the sound's data; look for the selection's numbers and the sound's name.
-4. Match the changing values against the sound files (search for the name, then for the block offsets that
-   reproduce the values in both saves) and write down the layout.
-5. Check against a third sound saved by the plugin itself, ideally from another bank.
+Many plugins need no adapter:
+- **Parameters by displayed value** (`flbridge params`, src/flbridge/adapters/params.py): `flbridge params 2
+  cutoff` lists, `flbridge params set 2 "TONE* TVF CUTOFF FREQ" 80` sets all four JV tones, `flbridge params set
+  1:0 "High cut" "6 kHz"` a Reeverb 2 in mixer track 1 slot 0. Numbers with units (Hz/kHz, ms/s, dB, %, semitones,
+  ratios "3:1"), options by text ("Original"). It sets and reads back: a 17-point look at the scale, then a
+  bisection between the two points around the goal; words at an end ("Off") are off the scale. A VST's text
+  follows a set ~45 ms later (FL's idle timer), native plugins' at once: the lag is measured per parameter. Some
+  plugins stall FL for seconds at extreme values (Sytrus' Master pitch once did): the calls wait 10 s.
+  The JV-1080 shows 377 named parameters (each tone's filter, envelopes, LFOs, sends): a loaded patch can be
+  reshaped without touching its state.
+- **Preset library** (`flbridge presets`, src/flbridge/presets.py): ~7,600 factory presets (Sytrus 984, Harmless,
+  Harmor, Sakura, Kepler, the effects...) and channel presets, yours and the adapters', searched by words and
+  loaded into a channel, a new channel or a new effect slot: `flbridge presets load new piano electric --plugin
+  Sytrus`, `flbridge presets load 1:new large hall --plugin "Fruity Reeverb 2"`.
+
+## Third-party plugins
+
+FL runs under Wine, so it loads Windows builds only: a plugin installed for a Linux DAW (Bitwig's Dexed, Arch's
+Surge XT) has to be installed again, Windows build, into FL's prefix. That's general FL-on-Linux work and lives
+in [fl-studio-linux](https://github.com/y-essine/fl-studio-linux): `fl install SETUP.exe` for installers, copy
+`.vst3` folders to `drive_c/Program Files/Common Files/VST3`, then `fl scan-plugins` registers them (FL's
+Plugin Manager scan, clicked for you). After a scan, `plugins.catalog` lists them and `channels.add name=`
+loads them.
+
+Installed and scanned so far: Dexed (DX7), Surge XT and Surge XT Effects, Dragonfly Hall, Room, Plate and Early
+Reflections.
+
+VST3s are stored differently from VST2s, and the lab reads both:
+- **Wrapper:** record 50 has class 8, and record 52 holds the VST3 class id, with no `1sdV` magic.
+  `flfile.find_vst_states` now reads the wrapper events by name (record 54) instead of scanning for the magic.
+- **State:** a ~100-byte header from FL, then the plugin's own data (for JUCE plugins, XML), then a few hundred
+  bytes more. `lab diff` reports it as `xml at byte 100` and diffs the XML.
+- **Dexed** saves its whole cartridge in its state. Inside the 182 `PARAM`s comes
+  `<cartridge program="N" voiceName="..." sysex="BASE64"/>`: the 32-voice DX7 bank as base64 SysEx, and the
+  selected voice. An adapter writes any `.syx` cartridge (`Documents/DigitalSuburban/Dexed/Cartridges`, 33 of
+  them) and a program number there. That's about 1,000 voices by name. Its 32 FL presets are the current
+  cartridge's voices (`plugins.getName(..., FPN_Preset, i)`).
+
+## Making an adapter for another plugin: the lab
+
+`flbridge lab` (src/flbridge/adapters/lab.py) does the JV-1080 method with tools; work in a scratch project
+(`flbridge arrange new adapter-lab`), since a capture saves the open project.
+1. Load the plugin on a channel, pick a sound in its UI, `flbridge lab capture CH name1`; pick another sound,
+   capture again (2 to 5 sounds, from different banks if it has them).
+2. `flbridge lab diff name1 name2`: the state's format (FXP/FXB, JUCE XML, zlib, u32 key/value records or
+   opaque), what changed (byte runs read as u32/float, XML attributes, record keys by group) and which of
+   FL's parameters moved. The selection usually shows as one or two small values.
+3. `flbridge lab find "Sound Name" BANK_FOLDER`: the bank file and offset of each sound's name, ASCII or UTF-16,
+   with the spacing between hits (a fixed record size shows as the gap between consecutive sounds).
+4. Record states: `flbridge lab learn name1=BANK:OFF name2=BANK:OFF ... --size RECORD --out layout.json`: for every
+   key, the record offset and encoding (byte, 7-bit pair, nibbles, u16) that give its value in all pairs; then
+   neighbours settle ambiguous keys and strided runs fill the keys between learned ones (checked against every
+   capture, and skipped when two encodings fit). Other states: `flbridge lab locate name1 name2 BANKS...` looks
+   for the changed bytes in bank files and reports the shift between state and file.
+5. `flbridge lab try name1 layout.json BANK:OFF CH` builds a state with another sound's record written in and
+   loads it: listen, capture it, and `lab diff` it against the plugin's own capture of that sound.
+
+Checked on the JV-1080: from three captures (PR-A 020, PR-D 005, PR-C 017) `learn` finds 224 keys in 0.5 s, all
+equal to the hand-made layout (none different); the selection keys are rightly not in the record. A layout grows
+with captures: keys constant across the captured sounds can't be placed until a sound differs.
 
 Other findings on the way:
 - A plain MIDI message from the daemon (`{"local": "midi", "msgs": [[0x90, 60, 100]]}`) plays the selected

@@ -1,6 +1,7 @@
 """flbridge: control FL Studio from Linux.
 
-  flbridge daemon                    own the MIDI ports, mirror FL's state, serve clients (start before FL)
+  flbridge daemon                    mirror FL's state, serve clients (start before FL; restarts freely: the MIDI
+                                     ports live in 'flbridge portd', which it starts)
   flbridge install [--port N] [--force] [--service]
                                      copy the script into FL and assign it to the flbridge ports (FL closed);
                                      --service also writes a systemd user unit for the daemon
@@ -23,7 +24,38 @@ Arrangement (through the project file: FL saves, flbridge edits, FL restarts wit
                                      put pattern clips on the playlist, e.g. 1:1:1 2:2:5:4
                                      (FLBRIDGE_FL_START: the command that starts FL, default "fl")
 
-Plugin adapters (presets a plugin keeps inside itself; docs/adapters.md):
+Listening and plugin development:
+  flbridge listen [--from BAR] [--bars N] [--tail S] [--sections N] [--json] [--again: the last take]
+                                     play the song silently (Master fader down, restored after) and report
+                                     loudness (LUFS), sections, spectrum, insert and reverb levels, and how
+                                     the effects ring out for S seconds after the stop (default 3)
+  flbridge plugin test [RATE SECONDS HZ DB]
+                                     build the native plugin and run it in the headless test host (no FL):
+                                     pass-through, meters, editor open/close, a capture in build/host/ui.png
+
+Sounds: parameters, presets, adapters (docs/adapters.md). TARGET: a channel ("9") or mixer track:slot ("15:0"):
+  flbridge params TARGET [MATCH]     a plugin's parameters with their values as it shows them
+  flbridge params set TARGET NAME VALUE [--raw]
+                                     set by the value the plugin shows: "6 kHz", "-6 dB", "250ms", "3:1", 80,
+                                     an option ("Original"); NAME: exact, unique part, index or glob ("TONE*
+                                     CUTOFF*" sets all); --raw: VALUE is 0..1
+  flbridge params options TARGET NAME   the texts a parameter steps through
+  flbridge presets search WORDS [--plugin P] [--kind generators|effects|channel] [--all]
+                                     FL's factory presets, yours and the adapters' (~7,600)
+  flbridge presets load CHANNEL|new|TRACK:new WORDS [--plugin P]
+                                     load the one preset WORDS means into a channel, a new channel, or a new
+                                     effect slot on a mixer track
+  flbridge lab capture CHANNEL LABEL   keep a VST's state (saves the open project: use a scratch one)
+  flbridge lab list [PLUGIN]         the captures
+  flbridge lab diff A B              what changed: format, byte runs read as numbers, XML, records, params
+  flbridge lab find TEXT PATH...     a sound's name in bank files (with record spacing)
+  flbridge lab locate A B PATH...    where the changed bytes come from in bank files (the layout's offset)
+  flbridge lab try TEMPLATE LAYOUT FILE:OFF CHANNEL
+                                     load the sound at FILE:OFF on CHANNEL through a learned layout (a test)
+  flbridge lab learn A=FILE:OFF B=FILE:OFF ... [--size N] [--out LAYOUT.json]
+                                     per state key, the bank record offset and encoding giving its value in
+                                     every pair (record states, like the JV's): the adapter's layout
+
   flbridge jv1080 patches [MATCH]    the JV-1080's patches, e.g. flbridge jv1080 patches piano
   flbridge jv1080 load CHANNEL|new PATCH  put the JV-1080 with PATCH ("PR-D 005", "PR-D:5" or a name) on
                                      CHANNEL, or on a new channel
@@ -60,6 +92,28 @@ def main() -> None:
             from .daemon import main as run
 
             run()
+        elif cmd == "listen":
+            from . import listen as ls
+
+            def opt(name, default):
+                return float(rest[rest.index(name) + 1]) if name in rest else default
+
+            take = ls.last_take() if "--again" in rest else ls.record(start_bar=opt("--from", 1), bars=opt("--bars", None),
+                                                                tail=opt("--tail", 3.0))
+            a = ls.analyse(take, section_bars=int(opt("--sections", 4)))
+            print(json.dumps(a, indent=1) if "--json" in rest else ls.report(a))
+        elif cmd == "plugin" and rest[:1] == ["test"]:
+            import subprocess
+            from pathlib import Path
+
+            root = Path(__file__).resolve().parents[2]
+            for script in ("plugin/build.sh", "plugin/host/build.sh"):
+                subprocess.run([str(root / script)], check=True, stdout=subprocess.DEVNULL)
+            sys.exit(subprocess.run([str(root / "plugin/host/run.sh"), *rest[1:]]).returncode)
+        elif cmd == "portd":  # the port holder (the daemon starts it): see ports.py
+            from .ports import serve
+
+            serve()
         elif cmd in ("install", "uninstall", "update-script"):
             from . import install as inst
 
@@ -118,6 +172,91 @@ def main() -> None:
                     sys.exit("usage: flbridge arrange new NAME | show | place PAT:TRACK:BAR[:BARS] ... [--replace]")
             except arrange.ArrangeError as e:
                 sys.exit(f"arrange: {e}")
+        elif cmd == "params":
+            from .adapters import params as pm
+
+            raw = "--raw" in rest
+            rest = [a for a in rest if a != "--raw"]
+            if rest[:1] == ["set"] and len(rest) == 4:
+                for r in pm.set_value(rest[1], rest[2], rest[3], raw=raw):
+                    print(f"{r['param']:>5} {r['name']}: {r['text'].strip()}  ({r['value']:.4f})")
+            elif rest[:1] == ["options"] and len(rest) == 3:
+                prm = pm.find(rest[1], rest[2])
+                if len(prm) != 1:
+                    sys.exit("options: name one parameter")
+                for o in pm.options(rest[1], prm[0]["param"]):
+                    print(f"  {o['text']!r:<24} {o['from']:.3f}..{o['to']:.3f}")
+            elif rest and rest[0] not in ("set", "options"):
+                for r in pm.all_params(rest[0], match=rest[1] if len(rest) > 1 else ""):
+                    print(f"{r['param']:>5} {r['name'][:40]:<40} {r['text'].strip()}")
+            else:
+                sys.exit(__doc__.strip())
+        elif cmd == "presets":
+            from . import presets as pr
+
+            def opt(name):
+                if name in rest:
+                    i = rest.index(name)
+                    v = rest[i + 1]
+                    del rest[i:i + 2]
+                    return v
+                return None
+
+            plugin, kind = opt("--plugin"), opt("--kind")
+            show_all = "--all" in rest
+            rest = [a for a in rest if a != "--all"]
+            if rest[:1] == ["search"]:
+                hits = pr.search(" ".join(rest[1:]), plugin, kind, limit=None if show_all else 40)
+                for e in hits:
+                    cat = f"{e['category']}/" if e["category"] else ""
+                    print(f"{e['plugin'][:22]:<22} {cat}{e['name']}")
+                print(f"({len(hits)}{'' if show_all or len(hits) < 40 else '+, --all for all'})", file=sys.stderr)
+            elif rest[:1] == ["load"] and len(rest) >= 3:
+                e = pr.pick(" ".join(rest[2:]), plugin, kind)
+                _print({"preset": f"{e['plugin']}: {e['category'] + '/' if e['category'] else ''}{e['name']}",
+                        **pr.load(rest[1], e)})
+            else:
+                sys.exit(__doc__.strip())
+        elif cmd == "lab":
+            from .adapters import lab
+
+            sub = rest[0] if rest else "list"
+            if sub == "capture" and len(rest) == 3:
+                _print(lab.capture(int(rest[1]), rest[2]))
+            elif sub == "list":
+                for c in lab.captures(rest[1] if len(rest) > 1 else None):
+                    print(f"{c['plugin']}/{c['label']}  {c['size']} bytes  {c['format']}  {c['time']}")
+            elif sub == "diff" and len(rest) == 3:
+                _print(lab.diff(rest[1], rest[2]))
+            elif sub == "find" and len(rest) >= 3:
+                _print(lab.find_text(rest[1], rest[2:]))
+            elif sub == "locate" and len(rest) >= 4:
+                _print(lab.locate(rest[1], rest[2], rest[3:]))
+            elif sub == "learn" and len(rest) >= 3:
+                size = 32768
+                if "--size" in rest:
+                    i = rest.index("--size")
+                    size = int(rest[i + 1])
+                    del rest[i:i + 2]
+                out = None
+                if "--out" in rest:
+                    i = rest.index("--out")
+                    out = rest[i + 1]
+                    del rest[i:i + 2]
+                pairs = []
+                for spec in rest[1:]:
+                    ref, _, where = spec.partition("=")
+                    path, _, off = where.rpartition(":")
+                    pairs.append((ref, path, int(off)))
+                learned = lab.learn(pairs, size)
+                if out:
+                    learned["saved"] = str(lab.save_layout(learned, out, size))
+                _print(learned)
+            elif sub == "try" and len(rest) == 5:
+                bank, _, off = rest[3].rpartition(":")
+                _print(lab.try_layout(rest[1], rest[2], bank, int(off), int(rest[4])))
+            else:
+                sys.exit(__doc__.strip())
         elif cmd == "jv1080":
             from .adapters import jv1080
 
@@ -147,3 +286,7 @@ def main() -> None:
         sys.exit(str(e))
     except KeyboardInterrupt:
         pass
+
+
+if __name__ == "__main__":
+    main()
