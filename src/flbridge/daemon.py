@@ -1,0 +1,268 @@
+"""flbridge daemon: the one process that talks to FL. Clients (CLI, MCP server, apps) connect to its socket.
+
+Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
+  {"op": "mixer.set", "track": 1, "volume": 0.7}   -> run in FL, answered {"ok", "ret"|"err", "rtt_ms", ...}
+       optional "timeout" (s, default 2), "main": true (serve on FL's main thread)
+  {"local": "status"}                              -> connection, FL versions, counters
+  {"local": "state", "path": "mixer.1.volume"}     -> the live mirror (whole, or the part at path)
+  {"local": "subscribe"}                           -> {"ok": true} then one event per line, forever:
+       {"ev": "state", "d": {...}}   changes, as the FL script reports them (merged into the mirror first)
+       {"ev": "sync", "state": {...}} the full mirror after (re)connecting to FL
+       {"ev": "fl", "connected": bool, ...}
+  {"local": "sync"}                                -> re-read everything from FL now
+  {"local": "bench", "n": 200, "size": 0}          -> round-trip benchmark
+  {"local": "midi", "msgs": [[0xC0, 5], ...]}       -> send plain MIDI to FL (the selected channel gets it)
+
+Requests are serialized (FL is single-threaded anyway). A request FL refuses with "operation unsafe at
+current time" is retried, first on FL's main thread, then with backoff up to ~1 s; ops are idempotent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import statistics
+import threading
+import time
+from pathlib import Path
+
+from .link import PORT_IN, PORT_OUT, Link
+
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "flbridge"
+SOCK = RUN / "daemon.sock"
+RETRY_DELAYS = (0, 0.02, 0.05, 0.1, 0.2, 0.5)  # after "unsafe": first retry goes to FL's main thread
+POLL_CONNECTED, POLL_DISCONNECTED = 5.0, 1.0
+
+
+def merge(mirror: dict, d: dict) -> None:
+    """Apply a script "state" event to the mirror."""
+    for key in ("transport", "project", "patterns"):
+        if key in d:
+            mirror[key] = d[key]
+    for kind in ("mixer", "channels"):
+        items = mirror.setdefault(kind, [])
+        n = d.get(kind + "_n")
+        if n is not None:
+            del items[n:]
+            items.extend({} for _ in range(n - len(items)))
+        for i, st in d.get(kind, {}).items():
+            i = int(i)
+            if i >= len(items):
+                items.extend({} for _ in range(i + 1 - len(items)))
+            items[i] = st
+
+
+def at_path(obj, path: str | None):
+    for part in (path or "").split("."):
+        if not part:
+            continue
+        if isinstance(obj, list):
+            obj = obj[int(part)]
+        elif isinstance(obj, dict):
+            obj = obj[part]
+        else:
+            raise KeyError(path)
+    return obj
+
+
+class Daemon:
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.link = Link(self._on_event_thread)
+        self.req_lock = threading.Lock()
+        self.mirror: dict = {}
+        self.fl: dict = {"connected": False}
+        self.subscribers: set[asyncio.Queue] = set()
+        self.started = time.time()
+        self.counts = {"requests": 0, "retries": 0, "timeouts": 0, "events": 0, "syncs": 0}
+        self.resync = asyncio.Event()
+
+    # ------------------------------------------------------------ talking to FL (blocking, worker threads)
+
+    def request(self, req: dict) -> dict:
+        req = dict(req)
+        timeout = float(req.pop("timeout", 2.0))
+        with self.req_lock:
+            self.counts["requests"] += 1
+            for attempt, delay in enumerate(RETRY_DELAYS):
+                if delay:
+                    time.sleep(delay)
+                res, ms = self.link.call(req, timeout)
+                res.pop("id", None)
+                res["rtt_ms"] = round(ms, 3)
+                if res.get("timeout"):
+                    self.counts["timeouts"] += 1
+                if not res.get("unsafe"):
+                    break
+                self.counts["retries"] += 1
+                req["main"] = True
+            if attempt:
+                res["attempts"] = attempt + 1
+        return res
+
+    def bench(self, n: int = 200, size: int = 0) -> dict:
+        rtts, vias, fails = [], {}, 0
+        for i in range(n):
+            r = self.request({"op": "echo", "data": "x" * size} if size else {"op": "ping", "t": i})
+            if not r.get("ok"):
+                fails += 1
+                continue
+            rtts.append(r["rtt_ms"])
+            vias[r.get("via")] = vias.get(r.get("via"), 0) + 1
+        if not rtts:
+            return {"n": 0, "fails": fails}
+        rtts.sort()
+        q = lambda p: round(rtts[min(len(rtts) - 1, int(p * len(rtts)))], 3)  # noqa: E731
+        return {"size": size, "n": len(rtts), "fails": fails, "via": vias, "min": rtts[0], "p50": q(0.5),
+                "p95": q(0.95), "p99": q(0.99), "max": rtts[-1], "mean": round(statistics.fmean(rtts), 3)}
+
+    # ------------------------------------------------------------ events and the mirror (event loop thread)
+
+    def _on_event_thread(self, ev: dict) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(self._on_event, ev)
+
+    def _on_event(self, ev: dict) -> None:
+        self.counts["events"] += 1
+        name = ev.get("ev")
+        if name == "state":
+            merge(self.mirror, ev.get("d", {}))
+        elif name == "hello" and ev.get("instance") != self.fl.get("instance"):
+            self.resync.set()
+        elif name == "bye":
+            self._set_connected(False, reason="script unloaded")
+        elif name == "project_load":
+            pass  # the script marks everything dirty and pushes the changes itself
+        self.broadcast(ev)
+
+    def broadcast(self, ev: dict) -> None:
+        for q in list(self.subscribers):
+            if q.qsize() > 1000:  # a stuck client: drop it rather than grow forever
+                self.subscribers.discard(q)
+                q.put_nowait(None)
+            else:
+                q.put_nowait(ev)
+
+    def _set_connected(self, connected: bool, **info) -> None:
+        was = self.fl.get("connected")
+        if connected:
+            self.fl = {"connected": True, **info}
+        else:
+            self.fl = {**self.fl, "connected": False, **info}
+        if was != connected:
+            print(f"flbridge: FL {'connected' if connected else 'disconnected'} {info}", flush=True)
+            self.broadcast({"ev": "fl", **self.fl})
+
+    async def sync(self) -> bool:
+        """(Re)attach to the script: hello, start watching, take the snapshot it returns as the mirror."""
+        loop = asyncio.get_running_loop()
+        hello = await loop.run_in_executor(None, self.request, {"op": "hello", "timeout": 1.0})
+        if not hello.get("ok"):
+            self._set_connected(False, reason=hello.get("err"))
+            return False
+        res = await loop.run_in_executor(None, self.request, {"op": "watch", "on": True, "timeout": 5.0})
+        if not res.get("ok"):
+            self._set_connected(False, reason=res.get("err"))
+            return False
+        self.mirror = res["ret"]["snapshot"]
+        self.counts["syncs"] += 1
+        self._set_connected(True, **hello["ret"])
+        self.broadcast({"ev": "sync", "state": self.mirror})
+        return True
+
+    async def watch_fl(self) -> None:
+        """Keep the connection to FL alive: poll hello, re-sync when FL (re)loads the script."""
+        while True:
+            try:
+                await asyncio.wait_for(self.resync.wait(),
+                                       POLL_CONNECTED if self.fl.get("connected") else POLL_DISCONNECTED)
+            except TimeoutError:
+                pass
+            forced = self.resync.is_set()
+            self.resync.clear()
+            if forced or not self.fl.get("connected"):
+                await self.sync()
+                continue
+            loop = asyncio.get_running_loop()
+            hello = await loop.run_in_executor(None, self.request, {"op": "hello", "timeout": 1.0})
+            if not hello.get("ok"):
+                self._set_connected(False, reason=hello.get("err"))
+            elif hello["ret"].get("instance") != self.fl.get("instance") or not hello["ret"].get("watching"):
+                await self.sync()
+
+    # ------------------------------------------------------------ clients
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        loop = asyncio.get_running_loop()
+
+        async def send(obj) -> None:
+            writer.write(json.dumps(obj).encode() + b"\n")
+            await writer.drain()
+
+        try:
+            while line := await reader.readline():
+                try:
+                    req = json.loads(line)
+                    local = req.get("local")
+                    if local == "subscribe":
+                        await self._stream(send)
+                        return
+                    if local == "status":
+                        out = {"ok": True, "fl": self.fl, "uptime": round(time.time() - self.started),
+                               "counts": self.counts, "subscribers": len(self.subscribers),
+                               "ports": {"fl_input": PORT_IN, "fl_output": PORT_OUT},
+                               "link": self.link.stats()}
+                    elif local == "state":
+                        out = {"ok": True, "connected": self.fl.get("connected", False),
+                               "state": at_path(self.mirror, req.get("path"))}
+                    elif local == "sync":
+                        out = {"ok": await self.sync(), "fl": self.fl}
+                    elif local == "bench":
+                        kw = {k: int(req[k]) for k in ("n", "size") if k in req}
+                        out = {"ok": True, "bench": await loop.run_in_executor(None, lambda: self.bench(**kw))}
+                    elif local == "midi":
+                        self.link.send_midi(req["msgs"])
+                        out = {"ok": True}
+                    elif "op" in req:
+                        out = await loop.run_in_executor(None, self.request, req)
+                    else:
+                        out = {"ok": False, "err": "expected 'op' or 'local'"}
+                except (KeyError, IndexError, ValueError) as e:
+                    out = {"ok": False, "err": f"{type(e).__name__}: {e}"}
+                await send(out)
+        except (ConnectionError, BrokenPipeError):
+            pass
+        finally:
+            writer.close()
+
+    async def _stream(self, send) -> None:
+        q: asyncio.Queue = asyncio.Queue()
+        self.subscribers.add(q)
+        try:
+            await send({"ok": True, "fl": self.fl})
+            while (ev := await q.get()) is not None:
+                await send(ev)
+        finally:
+            self.subscribers.discard(q)
+
+    async def serve(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+        SOCK.unlink(missing_ok=True)
+        server = await asyncio.start_unix_server(self.handle, path=str(SOCK), limit=64 * 1024 * 1024)
+        os.chmod(SOCK, 0o600)
+        print(f"flbridge daemon: ports '{PORT_IN}' / '{PORT_OUT}', socket {SOCK}", flush=True)
+        watcher = asyncio.create_task(self.watch_fl())
+        try:
+            async with server:
+                await server.serve_forever()
+        finally:
+            watcher.cancel()
+
+
+def main() -> None:
+    try:
+        asyncio.run(Daemon().serve())
+    except KeyboardInterrupt:
+        pass

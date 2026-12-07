@@ -1,5 +1,5 @@
-"""Stand-in for FL: loads the real device script and wires it to the hub's ports, to test the hub and the
-codec without FL. OnIdle runs every 20 ms like FL's (documented) idle timer; pass --no-idle to mimic FL 2026.
+"""Stand-in for FL: loads the real device script and wires it to the daemon's ports, to test the daemon and
+the protocol without FL (only ops that need no FL module work: ping, echo, hello, stats, eval). OnIdle runs every 20 ms like FL's (documented) idle timer; pass --no-idle to mimic FL 2026.
 
     uv run python spike/fake_fl.py [--no-idle]
 """
@@ -12,7 +12,8 @@ from pathlib import Path
 
 import rtmidi
 
-SCRIPT = Path(__file__).resolve().parents[1] / "fl/device/flbridge/device_flbridge.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "src/flbridge/fl/device_flbridge.py"
+sys.path.insert(0, str(SCRIPT.parent))  # flbridge_ops, like FL's script folder
 
 spec = importlib.util.spec_from_file_location("device_flbridge", SCRIPT)
 dev = importlib.util.module_from_spec(spec)
@@ -28,7 +29,7 @@ def port_index(m, name):
     for i, p in enumerate(m.get_ports()):
         if name in p:
             return i
-    sys.exit(f"no port {name!r}; is the hub running? ports: {m.get_ports()}")
+    sys.exit(f"no port {name!r}; is the daemon running? ports: {m.get_ports()}")
 
 
 out.open_port(port_index(out, "flbridge:from-fl"))
