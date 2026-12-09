@@ -89,3 +89,51 @@ def test_an_answer_after_the_dialog_is_logged(monkeypatch):
     d.request({"op": "patterns.clear", "pattern": 1, "ask": True})
     d._on_event({"ev": "late", "res": {"id": 42, "ok": True, "ret": {"pattern": 1}}})
     assert lines[-1] == "patterns.clear finished after all: ok"
+
+
+# `fbclick.exe Confirm --list` on FL 26.1.7's pattern-clear Confirm
+LISTED = """TNewCaption 'Confirm' at 2,2 size 347x26\r
+TVectorPanel '' at 4,119 size 343x84\r
+TQuickFocusBtn '' at 275,164 size 64x31\r
+TQuickFocusBtn '' at 205,164 size 64x31\r
+TQuickMemo '' at 91,40 size 243x67\r
+"""
+
+
+class Run:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, args, **kw):
+        import subprocess
+
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=LISTED if "--list" in args else "", stderr="")
+
+
+def test_answer_clicks_the_button_by_label_or_position(monkeypatch):
+    from flbridge import dialogs
+
+    monkeypatch.setattr(dialogs, "_fl", lambda: "/usr/bin/fl")
+    monkeypatch.setattr(dialogs, "_fbclick", lambda: "/lib/fl/fbclick.exe")
+    run = Run()
+    assert [b[:3] for b in dialogs.button_places("Confirm", run)] == [("Ok", 237, 179), ("Cancel", 307, 179)]
+    assert dialogs.answer("Confirm", "OK", run) == "Ok" and run.calls[-1][-2:] == ["237", "179"]
+    assert dialogs.answer("Confirm", "2", run) == "Cancel" and run.calls[-1][-2:] == ["307", "179"]
+    import pytest
+
+    with pytest.raises(dialogs.AnswerError):
+        dialogs.answer("Confirm", "yes", run)
+
+
+def test_bar_json(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(dm, "RUN", tmp_path)
+    d = dm.Daemon()
+    d.fl = {"connected": True, "fl": "Producer Edition v26.1.7"}
+    d.dialogs = [{"title": "Confirm", "buttons": ["Ok", "Cancel"], "workspace": "2", "address": "0x1",
+                  "since": 1.0, "op": "patterns.clear"}]
+    d.write_bar()
+    bar = json.loads((tmp_path / "bar.json").read_text())
+    assert bar["connected"] and bar["dialog"]["title"] == "Confirm" and "'Confirm' dialog" in bar["waiting"]

@@ -19,6 +19,9 @@
   flbridge watch                     print FL's changes as they happen
   flbridge eval 'PYTHON'             run Python in FL's controller interpreter (result = value of `_`)
   flbridge status                    daemon and FL connection
+  flbridge answer [ok|cancel|N]      click a button of the dialog FL waits in (no button: show the dialog's buttons)
+  flbridge doctor [--json]           check every piece (daemon, ports, script, registry, plugin, template, FL,
+                                     the open project) and say how to fix what's wrong
   flbridge undo [N] | redo [N]       undo/redo the last N flbridge ops that changed the project, with FL's own
                                      undo (changes made in FL since are undone too); undo --list: the ops
   flbridge add-plugin [PROJECT.flp ...]
@@ -289,6 +292,19 @@ def main() -> None:
                     sys.exit("usage: flbridge arrange new NAME | show | place PAT:TRACK:BAR[:BARS] ... [--replace] | undo")
             except arrange.ArrangeError as e:
                 sys.exit(f"arrange: {e}")
+        elif cmd == "answer":
+            res = client.request({"local": "answer", "button": rest[0] if rest else None}, timeout=60)
+            _print(res)
+            sys.exit(0 if res.get("ok") else 1)
+        elif cmd == "doctor":
+            from . import doctor
+
+            if "--json" in rest:
+                print(json.dumps([dict(zip(("status", "what", "fix"), c)) for c in doctor.checks()], indent=1))
+            else:
+                text, code = doctor.report()
+                print(text)
+                sys.exit(code)
         elif cmd in ("undo", "redo"):
             n = int(rest[0]) if rest and rest[0] != "--list" else 1
             res = client.call("undo.list") if "--list" in rest else client.call(cmd, n=n)

@@ -83,6 +83,62 @@ def parse_wenum(out: str) -> dict[str, list[str]]:
     return out_
 
 
+_LISTED = re.compile(r"^(\S+) '([^']*)' at (-?\d+),(-?\d+) size (\d+)x(\d+)$")
+
+
+class AnswerError(Exception):
+    pass
+
+
+def _fbclick() -> str | None:
+    """fl-studio-linux's fbclick.exe (a click inside Wine, no pointer or focus), next to the `fl` it ships with."""
+    fl = _fl()
+    for d in ([Path(os.path.realpath(fl)).parent.parent / "lib/fl"] if fl else []) + [Path.home() / ".local/lib/fl"]:
+        if (d / "fbclick.exe").exists():
+            return str(d / "fbclick.exe")
+    return None
+
+
+def button_places(title: str, run=subprocess.run) -> list[tuple[str, int, int, str]]:
+    """The visible buttons of FL's dialog `title`, left to right: (label, x, y of the center in the window's
+    client coordinates, class)."""
+    fl, tool = _fl(), _fbclick()
+    if not (fl and tool):
+        raise AnswerError("needs fl-studio-linux's `fl` and fbclick.exe")
+    out = run([fl, "wine", tool, title, "--list"], capture_output=True, text=True, timeout=20).stdout
+    found = []
+    for line in out.replace("\r", "").splitlines():
+        m = _LISTED.match(line.strip())
+        if m and m.group(1) in BUTTON_CLASSES:
+            x, y, w, h = (int(m.group(n)) for n in range(3, 7))
+            found.append((m.group(2).replace("&", ""), x + w // 2, y + h // 2, m.group(1)))
+    found.sort(key=lambda b: b[1])
+    if found and not all(b[0] for b in found):
+        labels = KNOWN_BUTTONS.get((title, len(found)), [f"button {n + 1}" for n in range(len(found))])
+        found = [(lab, x, y, c) for lab, (_, x, y, c) in zip(labels, found)]
+    return found
+
+
+def answer(title: str, which: str, run=subprocess.run) -> str:
+    """Click a button of FL's dialog `title`: by label ("ok", "cancel", "yes", case ignored) or 1-based
+    position from the left. Returns the label clicked."""
+    buttons = button_places(title, run)
+    if not buttons:
+        raise AnswerError(f"no buttons found in '{title}' (is it still open?)")
+    want = which.strip().lower()
+    pick = next((b for b in buttons if b[0].lower() == want), None)
+    if pick is None and want.isdigit() and 1 <= int(want) <= len(buttons):
+        pick = buttons[int(want) - 1]
+    if pick is None:
+        raise AnswerError(f"'{title}' has " + ", ".join(b[0] for b in buttons) + f": no {which!r}")
+    label, x, y, cls = pick
+    # Image-Line's own controls act only on a click sent synchronously; standard buttons take posted messages
+    args = [_fl(), "wine", _fbclick(), title, str(x), str(y)] + (["post"] if cls == "Button" else [])
+    if run(args, capture_output=True, text=True, timeout=20).returncode != 0:
+        raise AnswerError(f"couldn't click {label} in '{title}'")
+    return label
+
+
 class DialogWatch(threading.Thread):
     """Calls on_change(dialogs) whenever the set of open FL dialogs changes; dialogs: [{title, buttons,
     workspace, address, since}]."""
@@ -93,6 +149,10 @@ class DialogWatch(threading.Thread):
         self.windows: dict[str, dict] = {}  # FL windows: address -> {title, workspace}
         self.dialogs: dict[str, dict] = {}
         self.lock = threading.Lock()
+
+    def main_window(self) -> str | None:
+        """FL's main window ("0x..." address), if it's open."""
+        return next(("0x" + a for a, w in list(self.windows.items()) if MAIN_TITLE.match(w["title"])), None)
 
     def current(self) -> list[dict]:
         with self.lock:

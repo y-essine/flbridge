@@ -11,7 +11,8 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
 
 ## Before anything
 
-1. `flbridge status`: `"fl": {"connected": true}` means FL is up with the script. If the daemon isn't running:
+1. `flbridge doctor` checks every piece and prints the fix for what's wrong: run it first when something
+   doesn't work. `flbridge status`: `"fl": {"connected": true}` means FL is up with the script. If the daemon isn't running:
    `systemctl --user start flbridge`. If FL isn't running, ask before starting it (it plays sound and takes the
    screen). It must start after the daemon. Start it with plain `fl` (the user's launcher, sandboxed): the
    fl-studio-linux's Hyprland rules open FL on its own workspace (`FL_STUDIO_WORKSPACE` in hyprland.lua)
@@ -65,7 +66,9 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
 - FL dialogs block FL. While one is open (a Confirm, a warning, an error, Save As), requests fail at once
   with "FL is waiting for an answer in its 'X' dialog (buttons) on workspace N". `flbridge status` shows it
   (`waiting`, `dialogs`), and the user gets a desktop notification when an flbridge request is stuck. Tell
-  the user what it is and where. Don't retry in a loop, and don't answer it for them. Once it's answered, the
+  the user what it is and where. Don't retry in a loop, and don't answer it for them: they can click it in FL
+  or on the notification. Only when they tell you to: `flbridge answer` (lists the buttons), then
+  `flbridge answer ok|cancel`. Once it's answered, the
   bridge reconnects by itself, and the activity log says how the stuck op ended ("... finished after all").
 - `patterns.clear` always opens such a dialog ("The selected pattern is about to be cleared"). It refuses
   without `ask=true`; use that only when the user wants it and will click Ok. To empty one channel's notes,

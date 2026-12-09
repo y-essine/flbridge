@@ -75,8 +75,26 @@ or `#32770` (standard dialogs) makes it a dialog, and its buttons are read left 
   themselves blocks nothing of flbridge's and is only listed.
 - When it's answered: the daemon re-syncs, and the stuck op's own answer (which arrives late) is logged:
   "patterns.clear finished after all: ok".
+- `flbridge answer` lists the open dialog's buttons; `flbridge answer ok|cancel|N` clicks one (by label, or
+  1-based from the left), with fl-studio-linux's fbclick.exe: `fbclick TITLE --list` gives the buttons' places,
+  a synchronous click at a button's center works on Image-Line's controls (standard buttons get posted
+  messages). The notification has the same buttons (`notify-send --action`, it doesn't expire while FL waits);
+  one clicked there is clicked in FL, and the notification is closed when the dialog is answered in FL.
 - Without Hyprland or `fl` nothing is detected: requests time out as before. Checked on FL 26.1.7 with the
   pattern-clear Confirm (detection, both answers, a daemon restart while the dialog was open).
+
+## Status bars and `flbridge doctor`
+
+`$XDG_RUNTIME_DIR/flbridge/bar.json` (rewritten on each change and every 5 s): `connected`, `fl` (version),
+`reason` (why not), `waiting` (the dialog message), `dialog` (title, buttons, workspace, address, op),
+`recent` (the last 6 activity lines), `window` (FL's main window address, for a click that goes to FL). A
+file older than ~15 s means the daemon is gone. An end-4 illogical-impulse (Quickshell) widget reading it: a
+piano icon while FL is connected, the dialog's title in red while FL waits, a popup with the last ops.
+
+`flbridge doctor` checks the daemon and its service, the MIDI ports, FL, the script (installed and current),
+FL's MIDI settings for it, the native plugin, the default template, what dialog detection needs, and with FL
+running: the connection, a dialog FL waits in, the plugin in the open project. Each problem comes with its
+fix; exit code 1 if something blocks flbridge (`--json` for tools).
 
 ## Undo (`flbridge undo|redo [N]`, `undo --list`; ops `undo`, `redo`, `undo.list`, `undo.record`)
 

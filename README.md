@@ -31,6 +31,9 @@ What it does today:
 - **Undo** (`flbridge undo`, `flbridge redo`): step back and forth through what flbridge changed, with FL's own
   undo history plus the old values of what FL doesn't record (mute, names, EQ, plugin parameters, steps...).
   `flbridge arrange undo` undoes project-file edits from their backups.
+- **FL's dialogs:** when FL waits in a dialog, flbridge says so (status, a notification with the dialog's
+  buttons, a status-bar file) instead of timing out; `flbridge answer ok|cancel` clicks one.
+- **`flbridge doctor`:** checks every piece and says how to fix what's wrong.
 - **Agents:** `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands, the conventions and the
   traps (link it into `~/.claude/skills/`).
 - **Native plugin** (`plugin/`): a no-CRT FL effect built on Linux with clang-cl. It carries the host calls the

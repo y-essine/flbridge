@@ -14,9 +14,15 @@ Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
   {"local": "bench", "n": 200, "size": 0}          -> round-trip benchmark
   {"local": "midi", "msgs": [[0xC0, 5], ...]}       -> send plain MIDI to FL (the selected channel gets it)
   {"local": "log", "text": "..."}                   -> a line for the activity log
+  {"local": "answer", "button": "ok"|"cancel"|N}    -> click a button of FL's open dialog (dialogs.answer);
+       no button: the dialog and its buttons
 
 Every op that changes something is also written, one line each, to activity.log in the FL script folder: the
 flbridge plugin's window shows the last ones.
+
+$XDG_RUNTIME_DIR/flbridge/bar.json is a summary for status bars (the ii bar's FL widget): connected, FL's
+version, the dialog FL waits in, the last activity lines; rewritten on each change and every 5 s ("ts": a file
+older than ~15 s means the daemon is gone).
 
 While FL shows a dialog that a request is stuck behind (FL's thread waits in it), requests are answered at
 once with an error naming the dialog, its buttons and its workspace, instead of each timing out; status shows
@@ -39,6 +45,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import dialogs as dlg
 from .dialogs import DialogWatch
 from .link import PORT_IN, PORT_OUT, Link
 
@@ -121,6 +128,9 @@ class Daemon:
         self.stuck = False  # a request timed out while a dialog was open: FL waits in it
         self.inflight: tuple[str, float] | None = None  # (op, since): the request being served
         self.timed_out: dict[int, str] = {}  # request id -> op, for answers that come late
+        self.notification: str | None = None  # id of the "FL is waiting" notification shown
+        self.recent: list[str] = []  # the last activity lines, for bar.json
+        self.dialog_watch = DialogWatch(self._on_dialogs_thread)
 
     # ------------------------------------------------------------ talking to FL (blocking, worker threads)
 
@@ -169,8 +179,25 @@ class Daemon:
             self.activity(describe(req, res))
         return res
 
+    def write_bar(self) -> None:
+        """bar.json for status bars (see the module doc)."""
+        d = self.dialogs[0] if self.dialogs else None
+        data = {"ts": round(time.time(), 1), "connected": bool(self.fl.get("connected")), "fl": self.fl.get("fl"),
+                "reason": None if self.fl.get("connected") else self.fl.get("reason"), "waiting": self.waiting(),
+                "dialog": {k: d.get(k) for k in ("title", "buttons", "workspace", "address", "op")} if d else None,
+                "recent": self.recent[-6:], "window": self.dialog_watch.main_window()}
+        try:
+            tmp = RUN / "bar.json.tmp"
+            tmp.write_text(json.dumps(data))
+            tmp.replace(RUN / "bar.json")
+        except OSError:
+            pass
+
     def activity(self, line: str) -> None:
         """Append to activity.log in the FL script folder: the flbridge plugin's window shows the last lines."""
+        self.recent = (self.recent + [time.strftime("%H:%M ") + line.replace("\n", " ")[:80]])[-6:]
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.write_bar)
         try:
             if self.activity_path is None:
                 from .install import default_prefix, hardware_dir
@@ -212,6 +239,9 @@ class Daemon:
                 if d.get("op") or self.stuck:
                     self.activity(f"FL's '{d['title']}' dialog was answered")
                 self.broadcast({"ev": "dialog", "closed": d, "dialogs": list(now.values())})
+        self.write_bar()
+        if not self.dialogs:
+            self._close_notification()
         if not self.dialogs and self.stuck:
             self.stuck = False
             self.resync.set()  # requests may have been lost meanwhile: re-read FL
@@ -225,12 +255,53 @@ class Daemon:
         self.activity("FL waits: '" + self.dialogs[0]["title"] + "', answer it in FL (ws "
                       + str(self.dialogs[0]["workspace"]) + ")")
         if os.environ.get("FLBRIDGE_NOTIFY", "1") != "0" and shutil.which("notify-send"):
-            d = self.dialogs[0]
-            subprocess.Popen(["notify-send", "-a", "flbridge", "-i", "dialog-question",
-                              "FL Studio is waiting for you",
-                              f"'{d['title']}' on workspace {d['workspace']}: " + (" / ".join(d["buttons"]) or "answer it")
-                              + (f" (asked by {d['op']})" if d.get("op") else "")],
+            threading.Thread(target=self._notify, args=(dict(self.dialogs[0]),), daemon=True).start()
+
+    def _notify(self, d: dict) -> None:
+        """The "FL is waiting" notification, with the dialog's buttons: one clicked there is clicked in FL. It
+        doesn't expire while FL waits, and is closed when the dialog is answered in FL."""
+        actions = [f"--action={n + 1}={b}" for n, b in enumerate(d["buttons"])]
+        body = (f"'{d['title']}' on workspace {d['workspace']}" + (f", asked by {d['op']}" if d.get("op") else "")
+                + (": answer it here or in FL" if actions else ": answer it in FL"))
+        try:
+            p = subprocess.Popen(["notify-send", "-a", "flbridge", "-i", "dialog-question", "-t", "0", "-p", *actions,
+                                  "FL Studio is waiting for you", body],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        self.notification = (p.stdout.readline() or "").strip() or None
+        if not actions:
+            return
+        choice = (p.stdout.readline() or "").strip()  # an action's name, or nothing once it's closed
+        p.wait()
+        if choice.isdigit() and any(x["address"] == d["address"] for x in self.dialogs):
+            try:
+                label = dlg.answer(d["title"], choice)
+                self.activity(f"answered {label} in '{d['title']}' from the notification")
+            except (dlg.AnswerError, OSError, subprocess.SubprocessError) as e:
+                self.activity(f"couldn't answer '{d['title']}': {e}"[:120])
+
+    def _close_notification(self) -> None:
+        nid, self.notification = self.notification, None
+        if nid and shutil.which("gdbus"):
+            subprocess.Popen(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                              "--object-path", "/org/freedesktop/Notifications",
+                              "--method", "org.freedesktop.Notifications.CloseNotification", nid],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def answer(self, button: str | None) -> dict:
+        d = self.dialogs[0] if self.dialogs else None
+        title = d["title"] if d else next(iter(dlg.win32_dialogs()), None)
+        if title is None:
+            return {"ok": False, "err": "FL shows no dialog"}
+        if not button:
+            return {"ok": True, "dialog": title, "buttons": [b[0] for b in dlg.button_places(title)]}
+        try:
+            label = dlg.answer(title, str(button))
+        except (dlg.AnswerError, OSError, subprocess.SubprocessError) as e:
+            return {"ok": False, "err": str(e)}
+        self.activity(f"answered {label} in '{title}'")
+        return {"ok": True, "dialog": title, "clicked": label}
 
     def bench(self, n: int = 200, size: int = 0) -> dict:
         rtts, vias, fails = [], {}, 0
@@ -290,6 +361,7 @@ class Daemon:
         if was != connected:
             print(f"flbridge: FL {'connected' if connected else 'disconnected'} {info}", flush=True)
             self.broadcast({"ev": "fl", **self.fl})
+        self.write_bar()
 
     async def sync(self) -> bool:
         """(Re)attach to the script: hello, start watching, take the snapshot it returns as the mirror."""
@@ -361,6 +433,8 @@ class Daemon:
                     elif local == "log":  # a client's own line for the activity log (e.g. "arrange: 4 clips")
                         self.activity(str(req["text"]))
                         out = {"ok": True}
+                    elif local == "answer":
+                        out = await loop.run_in_executor(None, self.answer, req.get("button"))
                     elif local == "midi":
                         self.link.send_midi(req["msgs"])
                         out = {"ok": True}
@@ -375,6 +449,11 @@ class Daemon:
             pass
         finally:
             writer.close()
+
+    async def _bar_heartbeat(self) -> None:
+        while True:
+            self.write_bar()
+            await asyncio.sleep(5)
 
     async def _stream(self, send) -> None:
         q: asyncio.Queue = asyncio.Queue()
@@ -393,8 +472,9 @@ class Daemon:
         server = await asyncio.start_unix_server(self.handle, path=str(SOCK), limit=64 * 1024 * 1024)
         os.chmod(SOCK, 0o600)
         print(f"flbridge daemon: ports '{PORT_IN}' / '{PORT_OUT}' (held by flbridge portd), socket {SOCK}", flush=True)
-        DialogWatch(self._on_dialogs_thread).start()
+        self.dialog_watch.start()
         watcher = asyncio.create_task(self.watch_fl())
+        asyncio.create_task(self._bar_heartbeat())
         try:
             async with server:
                 await server.serve_forever()
