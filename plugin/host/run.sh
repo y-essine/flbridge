@@ -11,13 +11,18 @@ OUT=build/host
 [[ -f $OUT/fbhost.exe ]] || plugin/host/build.sh >/dev/null
 [[ -d $WINEPREFIX ]] || "$WINE/bin/wine" wineboot -i >/dev/null 2>&1
 "$WINE/bin/wineserver" -p 600 2>/dev/null || true  # keep it up between runs: a second run starts in ~1 s instead of ~10
-rm -f "$OUT/ui.bmp"
+rm -f "$OUT/ui.bmp" "$OUT/ui_commands.bmp"
+# the command panel's catalog: the real one (the daemon writes it in FL's script folder), if there is one
+DOCS="$WINEPREFIX/drive_c/users/$USER/Documents/Image-Line/FL Studio/Settings/Hardware/flbridge"
+mkdir -p "$DOCS"  # (flbridge plugin test sets FBHOST_CATALOG)
+if [[ -n ${FBHOST_CATALOG:-} && -f $FBHOST_CATALOG ]]; then cp "$FBHOST_CATALOG" "$DOCS/actions.tsv"; else rm -f "$DOCS/actions.tsv"; fi
 set +e
 "$WINE/bin/wine" "$OUT/fbhost.exe" "Z:$(pwd)/build/plugin/flbridge_x64.dll" "Z:$(pwd)/$OUT" "$@" 2>/dev/null | tr -d '\r'
 code=${PIPESTATUS[0]}
 set -e
 # ui.bmp (32-bit, top-down) -> ui.png, with the standard library only
-[[ -f $OUT/ui.bmp ]] && python3 - "$OUT/ui.bmp" "$OUT/ui.png" <<'PY' && echo "png $OUT/ui.png"
+for img in ui ui_commands; do
+[[ -f $OUT/$img.bmp ]] && python3 - "$OUT/$img.bmp" "$OUT/$img.png" <<'PY' && echo "png $OUT/$img.png"
 import struct, sys, zlib
 d = open(sys.argv[1], "rb").read()
 off, w, h = struct.unpack_from("<I", d, 10)[0], *struct.unpack_from("<ii", d, 18)
@@ -26,4 +31,5 @@ rows = b"".join(b"\0" + bytes(c for i in range(w) for c in (d[off + (y * w + i) 
 chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
 open(sys.argv[2], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 PY
+done
 exit $code

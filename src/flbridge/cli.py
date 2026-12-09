@@ -67,6 +67,13 @@ Listening and plugin development:
                                      build the native plugin and run it in the headless test host (no FL):
                                      pass-through, meters, editor open/close, a capture in build/host/ui.png
 
+Commander (actions: one-click scripts, in the flbridge plugin's command panel, the palette, MCP):
+  flbridge actions [WORDS]           the action library by category (--json; --api: the scripting API)
+  flbridge run ACTION|FILE.py [k=v]  run one (an id from the list, words from its title, or your own script)
+  flbridge actions --new "TITLE"     a starter action in ~/.config/flbridge/actions/ (shows up under Yours)
+  flbridge palette                   a searchable menu of every action (walker, fuzzel, rofi or wofi): bind it
+                                     to a key in your desktop
+
 Plugins:
   flbridge plugins [WORDS] [--instruments|--effects]
                                      the plugins FL can load (its plugin database: FL's own, VST, VST3, CLAP)
@@ -233,7 +240,12 @@ def main() -> None:
             root = Path(__file__).resolve().parents[2]
             for script in ("plugin/build.sh", "plugin/host/build.sh"):
                 subprocess.run([str(root / script)], check=True, stdout=subprocess.DEVNULL)
-            sys.exit(subprocess.run([str(root / "plugin/host/run.sh"), *rest[1:]]).returncode)
+            import os
+
+            from .install import default_prefix, hardware_dir
+
+            env = dict(os.environ, FBHOST_CATALOG=str(hardware_dir(default_prefix()) / "actions.tsv"))
+            sys.exit(subprocess.run([str(root / "plugin/host/run.sh"), *rest[1:]], env=env).returncode)
         elif cmd == "portd":  # the port holder (the daemon starts it): see ports.py
             from .ports import serve
 
@@ -344,6 +356,50 @@ def main() -> None:
                 sys.exit(f"add-plugin: {e}")
         elif cmd in ("express", "automate", "score", "slide"):
             _expression_cmd(cmd, rest)
+        elif cmd == "actions":
+            from . import commander as cm
+
+            if "--new" in rest:
+                title = " ".join(a for a in rest if a != "--new") or "My action"
+                print(cm.new_user_action(title))
+            elif "--api" in rest:
+                print(cm.__doc__.strip())
+            elif "--tsv" in rest:
+                print("\n".join(cm.catalog_lines()))
+                for e in cm.errors():
+                    print(f"skipped {e}", file=sys.stderr)
+            else:
+                words = [a.lower() for a in rest if not a.startswith("--")]
+                acts = [a for a in cm.all_actions()
+                        if all(w in f"{a.title} {a.id} {a.category} {a.help}".lower() for w in words)]
+                if "--json" in rest:
+                    _print([a.row() for a in acts])
+                else:
+                    cat = None
+                    for a in acts:
+                        if a.category != cat:
+                            cat = a.category
+                            print(f"\n{cat}")
+                        tags = ("  [beginner]" if a.level == "beginner" else "") + ("  [restarts FL]" if a.restarts else "") \
+                            + ("  [plays]" if a.plays else "")
+                        opts = " ".join(f"{k}={v}" for k, v in a.params.items())
+                        print(f"  {a.id:<30} {a.help}{tags}" + (f"\n  {'':<30} options: {opts}" if opts and words else ""))
+                    print(f"\n({len(acts)} actions; flbridge run ID [option=value]; yours: {cm.USER_DIR})", file=sys.stderr)
+                for e in cm.errors():
+                    print(f"skipped {e}", file=sys.stderr)
+        elif cmd == "run":
+            from . import commander as cm
+
+            if not rest:
+                sys.exit("usage: flbridge run ACTION|FILE.py [option=value ...]")
+            args = {k: _val(v) for k, v in (a.split("=", 1) for a in rest[1:] if "=" in a)}
+            res = cm.run(rest[0], args, out=lambda s: print(f"  {s}", file=sys.stderr, flush=True))
+            _print(res)
+            sys.exit(0 if res["ok"] else 1)
+        elif cmd == "palette":
+            from . import palette
+
+            palette.main(rest)
         elif cmd == "plugins":
             from . import plugins as pl
 

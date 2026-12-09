@@ -221,6 +221,15 @@ extern "C" void start() {
     float hz = argc > 5 ? (float)parse_num(argv[5]) : 1000.0f;
     float level_db = argc > 6 ? (float)parse_num(argv[6]) : -12.0f;
     make_dirs();
+    {  // the command panel's files: a catalog (run.sh copies the real one in), no old clicks or states
+        char *tsv = read_text(L"actions.tsv");
+        if (!tsv)
+            write_text(L"actions.tsv", "Start\tsong-idea\tSong idea\tA beat, chords, a bass and a melody\tb\n"
+                                       "Start\tdrum-kit\tDrum kit\tThe drums a project needs\tb\n"
+                                       "Mix\tmono-check\tMono check\tFold Master to mono\t\n");
+        write_text(L"commands.txt", "");
+        write_text(L"action_state.txt", "drum-kit running\n");
+    }
 
     HMODULE mod = LoadLibraryW(dll);
     check("load the dll", mod != NULL);
@@ -295,6 +304,28 @@ extern "C" void start() {
             wchar_t path[MAX_PATH * 2];
             lstrcpyW(path, outdir); lstrcatW(path, L"\\ui.bmp");
             check("editor captured (drawn, not blank)", ed && capture(ed, path));
+            // the command panel: the COMMANDS tab, a hovered card, a click that writes commands.txt
+            SendMessageW(ed, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(406, 21));
+            for (int j = 0; j < 5; j++) { plug->Idle_Public(); pump(); Sleep(20); }
+            lstrcpyW(path, outdir); lstrcatW(path, L"\\ui_commands.bmp");
+            capture(ed, path);  // draws the page (its cards' places)
+            SendMessageW(ed, WM_MOUSEMOVE, 0, MAKELPARAM(330, 128));
+            check("command panel captured", capture(ed, path));
+            SendMessageW(ed, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(200, 70));
+            char *cmd = read_text(L"commands.txt"), *tsv = read_text(L"actions.tsv");
+            bool ok = false;
+            if (cmd && tsv) {  // "TOKEN 1 ID" with the catalog's first action
+                const char *id = tsv;
+                while (*id && *id != '\t') id++;
+                if (*id) id++;
+                const char *c = cmd;
+                while (*c && *c != ' ') c++;
+                ok = c[0] == ' ' && c[1] == '1' && c[2] == ' ';
+                for (int i = 0; ok && id[i] != '\t'; i++) ok = c[3 + i] == id[i];
+                out("command "); out(cmd);
+            }
+            check("a click on a card writes commands.txt", ok);
+            SendMessageW(ed, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(325, 21));  // back to the meters
         }
         plug->Dispatcher(FPD_ShowEditor, 0, 0);
         DestroyWindow(form);

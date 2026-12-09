@@ -74,6 +74,12 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   `doctor`, `answer` and `confirm=` for FL's dialogs (any modal form), a status-bar feed, flbridge's errors
   as one line instead of tracebacks.
 
+- **The commander** (2026-12-09, [docs/commander.md](docs/commander.md)): ~70 one-click actions in nine
+  categories (grooves, progressions, bass from chords, melodies, sound dice, mix A/B, mono check, gain staging,
+  drops and risers, explain my mix), as buttons on the plugin's new COMMANDS page, `flbridge palette`,
+  `flbridge run` and MCP tools; one-step undo per action; user actions in ~/.config/flbridge/actions picked up
+  on save; the daemon queues and runs them. Undo now covers mixer routing.
+
 ## Next
 1. **MCP server**: done (`flbridge mcp`); next, resources (the live state as an MCP resource, change
    notifications from `watch`).
@@ -89,3 +95,6 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
    plugins you use most (Dexed and Surge XT are done: any DX7 voice, any Surge patch); a generic "capture this sound" (save, extract the state, store it under a name) for
    plugins without readable banks; expansion banks for the JV.
 6. **Extras**: plugin profiles (named parameter maps), arrangement via FL's recording, a control app.
+7. **Commander, more**: record a macro (the ops you run, saved as an action), actions with options in the
+   panel (a key picker, a slider), a shared gallery of community actions, MIDI-controller pads mapped to
+   actions.

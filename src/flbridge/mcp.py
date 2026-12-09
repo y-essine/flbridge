@@ -64,6 +64,12 @@ TOOLS = [
     ("fl_preset_save", "Save the sound of any plugin (FL's, VST2, VST3) as a preset of the user's, by name. FL saves "
      "the project first (ask the user).",
      _schema({"target": TARGET, "name": S, "overwrite": B}, ["target", "name"])),
+    ("fl_actions", "The commander's action library (one-click musical scripts: grooves, chord progressions, "
+     "bass from chords, melodies, mix snapshots, mono check, explain my mix...): id, category, title, help, "
+     "options. match= filters by words.", _schema({"match": S})),
+    ("fl_run", "Run one commander action by id (from fl_actions) with its options (args); its undo is one "
+     "fl_undo n=<undo_steps>. Actions flagged plays make sound, restarts reopen FL: ask the user first.",
+     _schema({"action": S, "args": {"type": "object"}}, ["action"])),
     ("fl_undo", "Undo flbridge's last N changes (redo=true: redo); list=true: the steps.",
      _schema({"n": N, "redo": B, "list": B})),
     ("fl_answer", "FL's open dialog: no button = its buttons; button = ok|cancel|close|N clicks it. Only when the "
@@ -131,6 +137,18 @@ def run_tool(name: str, a: dict):
         from . import presets as pr
 
         return pr.save(a["target"], a["name"], overwrite=bool(a.get("overwrite")))
+    if name == "fl_actions":
+        from . import commander
+
+        words = str(a.get("match", "")).lower().split()
+        return [x.row() for x in commander.all_actions()
+                if all(w in f"{x.title} {x.id} {x.category} {x.help}".lower() for w in words)]
+    if name == "fl_run":
+        from . import commander
+
+        said: list[str] = []
+        res = commander.run(str(a["action"]), dict(a.get("args") or {}), out=said.append)
+        return dict(res, said=said)
     if name == "fl_undo":
         if a.get("list"):
             return client.call("undo.list")

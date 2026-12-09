@@ -40,15 +40,22 @@ What it does today:
 - **FL's dialogs:** when FL waits in a dialog (any modal form: a Confirm, Save as...), flbridge says so (status,
   a notification with the dialog's buttons, a status-bar file) instead of timing out; `flbridge answer
   ok|cancel|close` answers it. `confirm=ok` on a request answers the dialog that request opens.
+- **The commander** (`flbridge actions`, `flbridge run`, `flbridge palette`): a library of ~70 one-click
+  actions in nine categories: grooves for a dozen genres, famous chord progressions, a bassline that follows
+  the kick, melodies, arpeggios, dice for presets, mix snapshots A/B, a mono check, gain staging, drops and
+  risers, "explain my mix". They're buttons on the plugin's COMMANDS page inside FL, a searchable menu for a
+  hotkey, commands, and MCP tools. Every action is undoable in one step, and your own scripts (`flbridge
+  actions --new "My idea"`) become buttons as soon as you save them. See
+  [docs/commander.md](https://github.com/y-essine/flbridge/blob/main/docs/commander.md).
 - **`flbridge doctor`:** checks every piece and says how to fix what's wrong.
 - **Agents:** `flbridge mcp` is an MCP server (stdio, no dependencies) for any agent or app: `claude mcp add
   flbridge -- flbridge mcp`, or in Claude Desktop's / Cursor's config `{"command": "flbridge", "args":
-  ["mcp"]}`. 17 tools (state, ops, parameters by value, presets, saving sounds, undo, dialogs, listening,
-  doctor, and any other command). `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands,
+  ["mcp"]}`. 19 tools (state, ops, parameters by value, presets, saving sounds, the action library, undo,
+  dialogs, listening, doctor, and any other command). `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands,
   the conventions and the traps (link it into `~/.claude/skills/`).
 - **Native plugin** (`plugin/`): a no-CRT FL effect built on Linux with clang-cl. It carries the host calls the
-  scripting API lacks, a small hardware-style window with meters and the operations as they run, and a
-  headless test host that runs it without FL.
+  scripting API lacks, a small hardware-style window with two pages (meters and the operations as they run;
+  the command panel), and a headless test host that runs it without FL.
 
 It's experimental and moves fast. [ROADMAP.md](https://github.com/y-essine/flbridge/blob/main/ROADMAP.md) has what's done and what's next.
 
@@ -77,6 +84,8 @@ flbridge params set 15:0 "Decay" "1.8 s"
 flbridge presets pick 4 "BAS Dark SW"     # a plugin's own preset, by name
 flbridge presets save 4 "my bass"         # that sound, now one of your presets
 flbridge listen --bars 8
+flbridge run song-idea                    # a beat, chords, a bass and a melody, in one go
+flbridge palette                          # every action in a searchable menu: bind it to a key
 ```
 
 From a clone (to hack on it): `git clone https://github.com/y-essine/flbridge && cd flbridge && uv sync`, then
@@ -88,6 +97,8 @@ does the same over the daemon's socket.
 
 ## Docs
 
+- [docs/commander.md](https://github.com/y-essine/flbridge/blob/main/docs/commander.md): the action library, the
+  command panel, the palette, and writing your own actions
 - [docs/control-plane.md](https://github.com/y-essine/flbridge/blob/main/docs/control-plane.md): the daemon, the script, the operations, the native plugin,
   listening, and FL's limits found on the way
 - [docs/expression.md](https://github.com/y-essine/flbridge/blob/main/docs/expression.md): automation clips, note properties and performance curves, and

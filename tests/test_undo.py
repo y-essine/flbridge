@@ -50,6 +50,10 @@ def run(fl, name, *values):
         fl.change(v)
 
 
+def _marks():
+    return {k: v for k, v in ops.OPS["undo.list"]({}).items() if k != "made"}
+
+
 def test_undo_redo_steps_through_ops(fl):
     run(fl, "mixer.set", 1, 2)  # two entries for one op
     run(fl, "mixer.get")  # a read: no mark
@@ -64,7 +68,7 @@ def test_undo_redo_steps_through_ops(fl):
     assert fl.value == 2
     ops.OPS["redo"]({})
     assert fl.value == 3
-    assert ops.OPS["undo.list"]({}) == {"done": ["mixer.set", "channels.set"], "undone": []}
+    assert _marks() == {"done": ["mixer.set", "channels.set"], "undone": []}
 
 
 def test_a_new_op_after_undo_drops_the_redo(fl):
@@ -72,7 +76,7 @@ def test_a_new_op_after_undo_drops_the_redo(fl):
     run(fl, "mixer.set", 2)
     ops.OPS["undo"]({})
     run(fl, "channels.set", 5)
-    assert ops.OPS["undo.list"]({}) == {"done": ["mixer.set", "channels.set"], "undone": []}
+    assert _marks() == {"done": ["mixer.set", "channels.set"], "undone": []}
     ops.OPS["undo"]({})
     assert fl.value == 1
 

@@ -167,6 +167,191 @@ struct ActivityLog {
     }
 };
 
+// ------------------------------------------------------------------ the command panel (commandbus.py in the daemon)
+// actions.tsv: the catalog; commands.txt: our clicks ("TOKEN SEQ ID"); action_state.txt: "ID STATE text" lines.
+
+static const int MAX_ACTS = 160, MAX_CATS = 12, MAX_STATES = 24, ID_LEN = 56;
+enum { F_BEGINNER = 1, F_ADVANCED = 2, F_RESTARTS = 4, F_PLAYS = 8 };
+enum { ST_NONE, ST_QUEUED, ST_RUNNING, ST_OK, ST_ERR };
+
+struct Act {
+    wchar_t cat[20], title[48], help[140];
+    char id[ID_LEN];
+    unsigned flags;
+};
+struct ActState {
+    char id[ID_LEN];
+    int st;
+    wchar_t text[100];
+};
+
+static void utf8w(const char *s, int len, wchar_t *out, int cap) {
+    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, s, len, out, cap - 1) : 0;
+    out[n < 0 ? 0 : n] = 0;
+}
+
+static bool same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+static long long file_time(const wchar_t *name) {
+    wchar_t path[MAX_PATH * 2];
+    lstrcpyW(path, g_dir);
+    lstrcatW(path, name);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa)) return -1;
+    return ((long long)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime) ^ fa.nFileSizeLow;
+}
+
+struct Catalog {
+    Act acts[MAX_ACTS];
+    int n = 0;
+    wchar_t cats[MAX_CATS][20];
+    int ncats = 0;
+    ActState states[MAX_STATES];
+    int nstates = 0;
+    long long mtime = -2, smtime = -2;
+    unsigned last_poll = 0;
+
+    // fields of a tab-separated line: pointers and lengths
+    static int split(const char *line, const char *end, const char **f, int *len, int max, char sep) {
+        int k = 0;
+        const char *p = line;
+        while (k < max) {
+            const char *q = p;
+            while (q < end && *q != sep) q++;
+            f[k] = p; len[k] = (int)(q - p); k++;
+            if (q >= end) break;
+            p = q + 1;
+        }
+        return k;
+    }
+
+    void load_catalog() {
+        char *d = read_file(L"actions.tsv");
+        n = 0; ncats = 0;
+        if (!d) return;
+        for (const char *p = d; *p && n < MAX_ACTS;) {
+            const char *e = p;
+            while (*e && *e != '\n') e++;
+            const char *f[5]; int len[5];
+            const char *ee = e > p && e[-1] == '\r' ? e - 1 : e;
+            int nf = split(p, ee, f, len, 5, '\t');
+            if (nf < 5) { f[4] = ""; len[4] = 0; }
+            if (nf >= 4 && len[1] > 0 && len[1] < ID_LEN) {
+                Act &a = acts[n++];
+                utf8w(f[0], len[0], a.cat, 20);
+                memcpy(a.id, f[1], len[1]); a.id[len[1]] = 0;
+                utf8w(f[2], len[2], a.title, 48);
+                utf8w(f[3], len[3], a.help, 140);
+                a.flags = 0;
+                for (int i = 0; i < len[4]; i++) {
+                    char c = f[4][i];
+                    a.flags |= c == 'b' ? F_BEGINNER : c == 'a' ? F_ADVANCED : c == 'r' ? F_RESTARTS : c == 'p' ? F_PLAYS : 0;
+                }
+                int c = 0;
+                while (c < ncats && lstrcmpW(cats[c], a.cat)) c++;
+                if (c == ncats && ncats < MAX_CATS) lstrcpyW(cats[ncats++], a.cat);
+            }
+            p = *e ? e + 1 : e;
+        }
+        HeapFree(heap(), 0, d);
+    }
+
+    void load_states() {
+        char *d = read_file(L"action_state.txt");
+        nstates = 0;
+        if (!d) return;
+        for (const char *p = d; *p && nstates < MAX_STATES;) {
+            const char *e = p;
+            while (*e && *e != '\n') e++;
+            const char *f[3]; int len[3];
+            int k = split(p, e, f, len, 3, ' ');
+            if (k >= 2 && len[0] > 0 && len[0] < ID_LEN) {
+                ActState &s = states[nstates++];
+                memcpy(s.id, f[0], len[0]); s.id[len[0]] = 0;
+                s.st = starts(f[1], "queued") ? ST_QUEUED : starts(f[1], "running") ? ST_RUNNING
+                     : starts(f[1], "ok") ? ST_OK : starts(f[1], "err") ? ST_ERR : ST_NONE;
+                utf8w(k > 2 ? f[2] : "", k > 2 ? len[2] : 0, s.text, 100);
+            }
+            p = *e ? e + 1 : e;
+        }
+        HeapFree(heap(), 0, d);
+    }
+
+    void poll() {
+        unsigned now = GetTickCount();
+        if (now - last_poll < 150) return;
+        last_poll = now;
+        long long t = file_time(L"actions.tsv");
+        if (t != mtime) { mtime = t; load_catalog(); }
+        long long st = file_time(L"action_state.txt");
+        if (st != smtime) { smtime = st; load_states(); }
+    }
+
+    const ActState *state(const char *id) const {
+        for (int i = nstates - 1; i >= 0; i--)
+            if (same(states[i].id, id)) return &states[i];
+        return nullptr;
+    }
+
+    void mark(const char *id, int st) {  // at once, before the daemon's answer
+        for (int i = 0; i < nstates; i++)
+            if (same(states[i].id, id)) { states[i].st = st; states[i].text[0] = 0; return; }
+        if (nstates < MAX_STATES) {
+            ActState &s = states[nstates++];
+            lstrcpynA(s.id, id, ID_LEN); s.st = st; s.text[0] = 0;
+        }
+    }
+
+    const ActState *running() const {
+        for (int i = 0; i < nstates; i++)
+            if (states[i].st == ST_RUNNING) return &states[i];
+        return nullptr;
+    }
+
+    const Act *find(const char *id) const {
+        for (int i = 0; i < n; i++)
+            if (same(acts[i].id, id)) return &acts[i];
+        return nullptr;
+    }
+};
+
+struct Commands {  // the last clicks, as commands.txt
+    char lines[8][ID_LEN + 48];
+    int count = 0;
+    long long seq = 0;
+    char token[24] = {};
+
+    static int put_u64(char *out, unsigned long long v, int base) {
+        char t[24]; int i = 0;
+        do { int d = (int)(v % base); t[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= base; } while (v);
+        for (int k = 0; k < i; k++) out[k] = t[i - 1 - k];
+        out[i] = 0;
+        return i;
+    }
+
+    void send(const char *id) {
+        if (!token[0]) put_u64(token, GetTickCount64() * 2654435761ull ^ (unsigned long long)(uintptr_t)this, 36);
+        seq++;
+        if (count == 8) { for (int i = 1; i < 8; i++) lstrcpyA(lines[i - 1], lines[i]); count--; }
+        char *l = lines[count++];
+        int k = 0;
+        for (const char *p = token; *p; p++) l[k++] = *p;
+        l[k++] = ' ';
+        k += put_u64(l + k, (unsigned long long)seq, 10);
+        l[k++] = ' ';
+        for (const char *p = id; *p && k < ID_LEN + 44; p++) l[k++] = *p;
+        l[k++] = '\n'; l[k] = 0;
+        char all[8 * (ID_LEN + 48)];
+        int n = 0;
+        for (int i = 0; i < count; i++)
+            for (const char *p = lines[i]; *p; p++) all[n++] = *p;
+        write_file(L"commands.txt", all, n);
+    }
+};
+
 // ------------------------------------------------------------------ the window
 
 struct Ui {
@@ -178,6 +363,38 @@ struct Ui {
     Meters *m = nullptr;
     ActivityLog log;
     int served = 0;
+    HFONT f_card = 0;
+    Catalog cat;
+    Commands cmds;
+    int tab = 0, cat_sel = 0, page = 0, hover = -1;
+    bool tracking = false;
+    enum { H_TAB, H_CAT, H_CARD, H_PAGE };
+    struct Hit { short x, y, w, h; int kind, arg; };
+    Hit hits[64];
+    int nhits = 0;
+
+    void hit(int x, int y, int w, int h, int kind, int arg) {
+        if (nhits < 64) hits[nhits++] = {(short)x, (short)y, (short)w, (short)h, kind, arg};
+    }
+    int hit_at(int x, int y) const {
+        for (int i = nhits - 1; i >= 0; i--)
+            if (x >= hits[i].x && y >= hits[i].y && x < hits[i].x + hits[i].w && y < hits[i].y + hits[i].h) return i;
+        return -1;
+    }
+
+    void click(int i) {
+        if (i < 0) return;
+        const Hit &h = hits[i];
+        if (h.kind == H_TAB) tab = h.arg;
+        else if (h.kind == H_CAT) { cat_sel = h.arg; page = 0; }
+        else if (h.kind == H_PAGE) page += h.arg;
+        else if (h.kind == H_CARD) {
+            const Act &a = cat.acts[h.arg];
+            cmds.send(a.id);
+            cat.mark(a.id, ST_QUEUED);
+        }
+        if (hwnd) InvalidateRect(hwnd, NULL, FALSE);
+    }
 
     static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Ui *ui = (Ui *)GetWindowLongPtrW(h, GWLP_USERDATA);
@@ -193,6 +410,33 @@ struct Ui {
             ui->draw();
             BitBlt((HDC)wp, 0, 0, UI_W, UI_H, ui->mem, 0, 0, SRCCOPY);
             return 0;
+        }
+        if (ui && msg == WM_MOUSEMOVE) {
+            int i = ui->hit_at((short)LOWORD(lp), (short)HIWORD(lp));
+            if (!ui->tracking) {
+                TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+                ui->tracking = TrackMouseEvent(&t) != 0;
+            }
+            if (i != ui->hover) { ui->hover = i; InvalidateRect(h, NULL, FALSE); }
+            return 0;
+        }
+        if (ui && msg == WM_MOUSELEAVE) {
+            ui->tracking = false;
+            if (ui->hover != -1) { ui->hover = -1; InvalidateRect(h, NULL, FALSE); }
+            return 0;
+        }
+        if (ui && msg == WM_LBUTTONDOWN) {
+            ui->click(ui->hit_at((short)LOWORD(lp), (short)HIWORD(lp)));
+            return 0;
+        }
+        if (ui && msg == WM_MOUSEWHEEL && ui->tab == 1) {
+            ui->page += (short)HIWORD(wp) < 0 ? 1 : -1;  // draw() keeps it in range
+            InvalidateRect(h, NULL, FALSE);
+            return 0;
+        }
+        if (ui && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && ui->hover >= 0) {
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_HAND));
+            return TRUE;
         }
         if (msg == WM_ERASEBKGND) return 1;
         if (msg == WM_NCDESTROY && ui) ui->hwnd = 0;  // FL destroys its plugin window (and ours in it) on close
@@ -256,6 +500,7 @@ struct Ui {
         f_big = font(34, FW_MEDIUM, L"Space Grotesk", L"Liberation Sans");
         f_mono = font(11, FW_NORMAL, L"JetBrainsMono NF", L"Liberation Mono");
         f_tiny = font(10, FW_NORMAL, L"JetBrainsMono NF", L"Liberation Mono");
+        f_card = font(13, FW_MEDIUM, L"Space Grotesk", L"Liberation Sans");
     }
 
     void show(HWND parent, Meters *meters) {
@@ -274,7 +519,7 @@ struct Ui {
         if (hwnd) DestroyWindow(hwnd);
         if (mem) DeleteDC(mem);
         if (bmp) DeleteObject(bmp);
-        HFONT fs[] = {f_title, f_big, f_mono, f_tiny};
+        HFONT fs[] = {f_title, f_big, f_mono, f_tiny, f_card};
         for (HFONT f : fs) if (f) DeleteObject(f);
         hwnd = 0; mem = 0; bmp = 0;
     }
@@ -282,6 +527,7 @@ struct Ui {
     void tick(int served_) {
         served = served_;
         log.poll();
+        cat.poll();
         if (hwnd && IsWindowVisible(hwnd)) InvalidateRect(hwnd, NULL, FALSE);
     }
 
@@ -310,10 +556,25 @@ struct Ui {
         text((int)cx, (int)cy + 44, val, f_mono, col::INK, TA_CENTER);
     }
 
+    void box(int x, int y, int w, int h, const wchar_t *s, HFONT f, unsigned c, UINT flags) {
+        SelectObject(mem, f);
+        SetTextColor(mem, RGB((c >> 16) & 255, (c >> 8) & 255, c & 255));
+        SetTextAlign(mem, TA_LEFT | TA_TOP);
+        RECT r = {x, y, x + w, y + h};
+        DrawTextW(mem, s, -1, &r, flags | DT_NOPREFIX);
+    }
+
+    void tab_button(int x, int w, int which, const wchar_t *label) {
+        bool on = tab == which, hov = hover >= 0 && hits[hover].kind == H_TAB && hits[hover].arg == which;
+        cv.rrect(x, 11, w, 21, 10.5f, on ? col::INK : hov ? 0xD8D4CB : 0xDDD9D0);
+        text(x + w / 2, 15, label, f_tiny, on ? col::WHITE : col::INK, TA_CENTER);
+        hit(x, 11, w, 21, H_TAB, which);
+    }
+
     void draw() {
-        Meters &mt = *m;
         unsigned now = GetTickCount();
         bool linked = log.last_change && now - log.last_change < 8000;
+        nhits = 0;
         // panel and dot grid
         cv.rect(0, 0, UI_W, UI_H, col::PANEL);
         for (int y = 6; y < UI_H; y += 12)
@@ -321,9 +582,107 @@ struct Ui {
         // header
         text(18, 10, L"flbridge", f_title, col::INK);
         text(108, 17, L"fb-1  control bridge", f_tiny, col::MUTED);
+        tab_button(292, 66, 0, L"METERS");
+        tab_button(364, 84, 1, L"COMMANDS");
         text(UI_W - 44, 15, linked ? L"link" : L"idle", f_tiny, col::MUTED, TA_RIGHT);
         if (linked) cv.disc(UI_W - 30, 21, 5, col::ORANGE);
         else cv.ring(UI_W - 30, 21, 4.5f, 1.4f, col::MUTED);
+        if (tab == 1) draw_commands(now);
+        else draw_meters();
+        if (hover >= nhits) hover = -1;
+    }
+
+    void flag_dots(int x, int y, unsigned flags) {  // right to left: easy (green), sound (orange), restarts FL (blue)
+        if (flags & F_BEGINNER) { cv.disc(x, y, 3, col::GREEN); x -= 9; }
+        if (flags & F_PLAYS) { cv.disc(x, y, 3, col::ORANGE); x -= 9; }
+        if (flags & F_RESTARTS) { cv.disc(x, y, 3, col::BLUE); }
+    }
+
+    void draw_commands(unsigned now) {
+        const int SX = 16, SY = 42, SW = UI_W - 32, SH = UI_H - SY - 14;
+        cv.rrect(SX, SY, SW, SH, 12, col::SCREEN);
+        if (cat.n == 0) {
+            text(UI_W / 2, SY + 100, L"no actions yet", f_card, col::WHITE, TA_CENTER);
+            text(UI_W / 2, SY + 124, L"the flbridge daemon writes them here: is it running?", f_mono, col::GLOW, TA_CENTER);
+            text(UI_W / 2, SY + 142, L"systemctl --user start flbridge", f_mono, col::GLOW, TA_CENTER);
+            return;
+        }
+        if (cat_sel >= cat.ncats) cat_sel = 0;
+        // categories
+        for (int c = 0; c < cat.ncats; c++) {
+            int y = SY + 12 + c * 22;
+            bool on = c == cat_sel, hov = hover >= 0 && hits[hover].kind == H_CAT && hits[hover].arg == c;
+            if (on || hov) cv.rrect(SX + 8, y - 3, 104, 20, 6, on ? 0x262626 : 0x1A1A1A);
+            if (on) cv.disc(SX + 18, y + 7, 3, col::ORANGE);
+            text(SX + 28, y, cat.cats[c], f_mono, on ? col::WHITE : hov ? 0xBDBDBD : col::GLOW);
+            hit(SX + 8, y - 3, 104, 20, H_CAT, c);
+        }
+        cv.rect(SX + 120, SY + 12, 1, SH - 44, col::DIM);
+        // cards: two columns, four rows a page
+        int in_cat[MAX_ACTS], k = 0;
+        for (int i = 0; i < cat.n; i++)
+            if (!lstrcmpW(cat.acts[i].cat, cat.cats[cat_sel])) in_cat[k++] = i;
+        const int PER = 8, GX = SX + 130, GY = SY + 10, CW = (SX + SW - 10 - GX - 8) / 2, CH = 52, GAP = 5;
+        int pages = (k + PER - 1) / PER;
+        if (page >= pages) page = pages - 1;
+        if (page < 0) page = 0;
+        for (int j = 0; j < PER && page * PER + j < k; j++) {
+            const Act &a = cat.acts[in_cat[page * PER + j]];
+            int x = GX + (j % 2) * (CW + 8), y = GY + (j / 2) * (CH + GAP);
+            bool hov = hover >= 0 && hits[hover].kind == H_CARD && hits[hover].arg == in_cat[page * PER + j];
+            const ActState *st = cat.state(a.id);
+            int s = st ? st->st : ST_NONE;
+            bool busy = s == ST_RUNNING || s == ST_QUEUED;
+            if (busy) cv.rrect(x - 1.5f, y - 1.5f, CW + 3, CH + 3, 9.5f, s == ST_RUNNING ? col::ORANGE : col::GLOW);
+            cv.rrect(x, y, CW, CH, 8, hov ? 0x2A2A2A : 0x1C1C1C);
+            unsigned tc = col::WHITE;
+            if (s == ST_RUNNING) {  // a dot that breathes
+                float t = (float)(now % 900) / 900.0f, a2 = t < 0.5f ? t * 2 : 2 - t * 2;
+                cv.disc(x + 13, y + 15, 3.5f, a2 > 0.5f ? col::ORANGE : 0x7A3015);
+            }
+            box(x + (s == ST_RUNNING ? 22 : 10), y + 6, CW - 44, 18, a.title, f_card, tc, DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (s == ST_ERR) box(x + 10, y + 24, CW - 18, 26, st->text, f_tiny, col::ORANGE, DT_WORDBREAK | DT_END_ELLIPSIS);
+            else if (s == ST_OK) {
+                cv.disc(x + CW - 12, y + 13, 4, col::GREEN);
+                wchar_t done[48]; lstrcpyW(done, L"done  "); lstrcatW(done, st->text);
+                box(x + 10, y + 24, CW - 18, 22, done, f_tiny, col::GREEN, DT_SINGLELINE);
+            } else box(x + 10, y + 24, CW - 18, 26, s == ST_QUEUED ? L"queued" : s == ST_RUNNING ? L"running" : a.help,
+                       f_tiny, busy ? col::ORANGE : 0x9A9A9A, DT_WORDBREAK | DT_END_ELLIPSIS);
+            if (s != ST_OK) flag_dots(x + CW - 12, y + 13, a.flags);
+            hit(x, y, CW, CH, H_CARD, in_cat[page * PER + j]);
+        }
+        // pager
+        int py = GY + 4 * (CH + GAP) + 3;
+        if (pages > 1) {
+            wchar_t pg[24], t[12];
+            fmt_int(pg, page + 1); lstrcatW(pg, L" / "); fmt_int(t, pages); lstrcatW(pg, t);
+            int cx = SX + SW - 60;
+            text(cx, py, pg, f_tiny, col::GLOW, TA_CENTER);
+            if (page > 0) { text(cx - 34, py - 2, L"\u2039", f_mono, col::WHITE, TA_CENTER); hit(cx - 46, py - 4, 24, 18, H_PAGE, -1); }
+            if (page < pages - 1) { text(cx + 34, py - 2, L"\u203A", f_mono, col::WHITE, TA_CENTER); hit(cx + 22, py - 4, 24, 18, H_PAGE, 1); }
+        }
+        // legend
+        int lx = GX;
+        cv.disc(lx + 3, py + 6, 3, col::GREEN); text(lx + 10, py, L"easy", f_tiny, col::GLOW);
+        cv.disc(lx + 48, py + 6, 3, col::ORANGE); text(lx + 55, py, L"makes sound", f_tiny, col::GLOW);
+        cv.disc(lx + 130, py + 6, 3, col::BLUE); text(lx + 137, py, L"restarts FL", f_tiny, col::GLOW);
+        // status: what runs, else the last activity line
+        cv.rect(SX + 14, SY + SH - 23, SW - 28, 1, col::DIM);
+        const ActState *r = cat.running();
+        wchar_t line[160];
+        if (r) {
+            const Act *a = cat.find(r->id);
+            lstrcpyW(line, L"\u25B6 ");
+            lstrcatW(line, a ? a->title : L"running");
+            lstrcatW(line, L"\u2026");
+        } else lstrcpynW(line, log.lines[LOG_LINES - 1][0] ? log.lines[LOG_LINES - 1] : L"click a card to run it", 160);
+        box(SX + 16, SY + SH - 19, SW - 32, 14, line, f_mono, r ? col::ORANGE : col::WHITE, DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    void draw_meters() {
+        Meters &mt = *m;
+        unsigned now = GetTickCount();
+        bool linked = log.last_change && now - log.last_change < 8000;
 
         // the screen
         const int SX = 16, SY = 42, SW = UI_W - 32, SH = 190;

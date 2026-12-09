@@ -50,6 +50,7 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
 | Song structure | `flbridge arrange place PAT:TRACK:BAR[:BARS]` (edits the file, restarts FL ~17 s) |
 | Feel / automation | `flbridge express CHANNEL --style voice`, `flbridge automate ...`, `flbridge slide ...` (file edits, restart FL) |
 | Hear the mix | `flbridge listen --bars 8` plays silently (Master fader down, then restored) and reports LUFS, spectrum, per-insert levels and the reverb ring-out. Use it to judge a mix; don't play aloud |
+| One-click musical moves | `flbridge actions [WORDS]` (the commander's library: grooves, progressions, bass from chords, melody, arps, mix A/B, mono check, explain my mix...), `flbridge run ID opt=value` (prints what it did; `undo_steps` = how many `flbridge undo` takes it back; `flbridge run undo-last-action` does that). Prefer an action when one fits the ask; flagged `plays` ones make sound and `restarts` ones restart FL: ask first. New ones: `flbridge actions --new "TITLE"` then edit ~/.config/flbridge/actions/*.py (docs/commander.md) |
 | Tempo / transport | `call tempo.set bpm=`, `call transport.play|stop|seek bars=` (play is audible: ask) |
 
 ## Undo

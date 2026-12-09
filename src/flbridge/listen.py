@@ -69,31 +69,45 @@ def restore_pending() -> None:
 
 # ------------------------------------------------------------------ the session
 
-def record(start_bar: float = 1, bars: float | None = None, poll: float = 0.1, tail: float = 3.0) -> dict:
+def record(start_bar: float = 1, bars: float | None = None, poll: float = 0.1, tail: float = 3.0,
+           mode: str = "song") -> dict:
     """Play from start_bar for `bars` bars (default: to the end of the song) in song mode, silently, then stop and
     keep listening for `tail` seconds (FL keeps running the effects: reverb and delay tails ring out).
-    Returns the raw take: frames, insert peaks over time, track names and effects, tempo."""
+    mode="pattern": the current pattern, looped, from its start (bars default: twice its length); "auto": the mode
+    FL is in (what Play would play). Returns the raw take: frames, insert peaks over time, track names and
+    effects, tempo."""
     restore_pending()
     state = _call("transport.get")
     bpm = float(state["tempo"])
-    song_bars = float(_ev("transport.getSongLength(midi.SONGLENGTH_BARS)"))
-    if bars is None:
-        bars = max(1.0, song_bars - (start_bar - 1))
+    # read the mode from FL itself: the mirror can be stale (a mode set by eval), and a wrong guess flips it
+    was_song, pos = bool(_ev("transport.getLoopMode()")), float(_ev("transport.getSongPos()"))
+    song = mode == "song" or (mode == "auto" and was_song)
+    if song:
+        song_bars = float(_ev("transport.getSongLength(midi.SONGLENGTH_BARS)"))
+        if bars is None:
+            bars = max(1.0, song_bars - (start_bar - 1))
+    else:
+        start_bar = 1
+        if bars is None:
+            steps = float(_ev("patterns.getPatternLength(patterns.patternNumber())"))
+            bars = max(2.0, 2 * steps / 16.0)
     seconds = bars * 240.0 / bpm  # 4/4
     tracks = _inserts()
     vol = float(_ev("mixer.getTrackVolume(0)"))
-    # read the mode from FL itself: the mirror can be stale (a mode set by eval), and a wrong guess flips it
-    was_song, pos = bool(_ev("transport.getLoopMode()")), float(_ev("transport.getSongPos()"))
     RESTORE.parent.mkdir(parents=True, exist_ok=True)
     RESTORE.write_text(json.dumps({"volume": vol}))
     peaks: list[tuple[float, dict]] = []
     try:
         _ev("transport.stop()")
         _ev("mixer.setTrackVolume(0, 0.0)")
-        if not was_song:
+        if was_song != song:
             _ev("transport.setLoopMode()")
-        _call("transport.seek", bars=start_bar)
-        client.request({"local": "log", "text": f"listen: bars {start_bar:g}-{start_bar + bars:g}, master fader down"})
+        if song:
+            _call("transport.seek", bars=start_bar)
+        else:
+            _ev("transport.setSongPos(0)")
+        where = f"bars {start_bar:g}-{start_bar + bars:g}" if song else f"the pattern, {bars:g} bars"
+        client.request({"local": "log", "text": f"listen: {where}, master fader down"})
         _call("listen.rec", action="start")
         _ev("transport.start()")
         t0 = time.monotonic()

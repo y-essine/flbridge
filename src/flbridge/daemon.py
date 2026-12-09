@@ -16,6 +16,8 @@ Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
   {"local": "log", "text": "..."}                   -> a line for the activity log
   {"local": "answer", "button": "ok"|"cancel"|N}    -> click a button of FL's open dialog (dialogs.answer);
        no button: the dialog and its buttons
+  {"local": "run", "action": "song-idea k=v ..."}   -> queue an action (commandbus.py): the plugin's command panel
+       and `flbridge palette` run them this way, one at a time
 
 Every op that changes something is also written, one line each, to activity.log in the FL script folder: the
 flbridge plugin's window shows the last ones.
@@ -130,6 +132,9 @@ class Daemon:
         self.timed_out: dict[int, str] = {}  # request id -> op, for answers that come late
         self.notification: str | None = None  # id of the "FL is waiting" notification shown
         self.recent: list[str] = []  # the last activity lines, for bar.json
+        from .commandbus import CommandBus
+
+        self.commands = CommandBus(self.activity)
         self.dialog_watch = DialogWatch(self._on_dialogs_thread)
 
     # ------------------------------------------------------------ talking to FL (blocking, worker threads)
@@ -452,6 +457,8 @@ class Daemon:
                         out = {"ok": True}
                     elif local == "answer":
                         out = await loop.run_in_executor(None, self.answer, req.get("button"))
+                    elif local == "run":
+                        out = {"ok": True, "queued": self.commands.enqueue(str(req["action"]), bool(req.get("notify")))}
                     elif local == "midi":
                         self.link.send_midi(req["msgs"])
                         out = {"ok": True}
@@ -492,6 +499,7 @@ class Daemon:
         self.dialog_watch.start()
         watcher = asyncio.create_task(self.watch_fl())
         asyncio.create_task(self._bar_heartbeat())
+        asyncio.create_task(self.commands.run())
         try:
             async with server:
                 await server.serve_forever()

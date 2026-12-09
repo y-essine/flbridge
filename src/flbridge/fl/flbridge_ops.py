@@ -1068,7 +1068,7 @@ def op_project(r):
 # marks: [(ring place, op, age, inverse)], marks[:cur] done, marks[cur:] undone (redo). age: entries FL has added
 # so far (as seen from pos at each look; a ring overwrites old entries, so a mark older than the ring is refused).
 # inverse: (undo request, redo request) for what the op changes that FL's history doesn't record, or None.
-UNDO = {"marks": [], "cur": 0, "age": 0, "seen": None}
+UNDO = {"marks": [], "cur": 0, "age": 0, "seen": None, "made": 0}
 NO_MARK = {"snapshot", "tempo.get", "mixer.peaks", "meters", "listen.rec", "bridge.ping", "project.path",
            "project.get", "plugins.catalog", "undo", "redo", "undo.list", "undo.record",
            # not ops of this module, served by the script itself
@@ -1119,6 +1119,16 @@ def _inverse(name, r):
         at = {"track": _track(r), "band": int(_need(r, "band"))}
         old = {"gain": mixer.getEqGain(at["track"], at["band"]), "freq": mixer.getEqFrequency(at["track"], at["band"]),
                "bw": mixer.getEqBandwidth(at["track"], at["band"])}
+    elif name == "mixer.route":  # FL's undo doesn't record routing
+        at = {"track": _track(r), "to": _track(r, "to")}
+        was = bool(mixer.getRouteSendActive(at["track"], at["to"]))
+        old = {"on": was}
+        new = {"on": bool(r.get("on", True))}
+        if was:
+            old["level"] = _route_level(at["track"], at["to"])
+        if "level" in r:
+            new["level"] = r["level"]
+        return dict(at, op=name, **old), dict(at, op=name, **new)
     elif name == "plugins.set":
         idx, slot, g, _ = _target(r)
         k = _param(r, idx, slot, g)
@@ -1158,6 +1168,7 @@ def checkpoint(name, r=None):
         marks[-1] = (p, name, marks[-1][2], inv)
     else:
         marks.append((p, name, UNDO["age"], inv))
+        UNDO["made"] = UNDO.get("made", 0) + 1  # marks ever made: a client's "how many to undo" is a difference
     del marks[:-500]
     UNDO["cur"] = len(marks)
 
@@ -1210,7 +1221,8 @@ def op_redo(r):
 @op("undo.list")
 def op_undo_list(r):
     """flbridge's undo marks, oldest first: op names, done ones then undone ones (redo)."""
-    return {"done": [m[1] for m in UNDO["marks"][:UNDO["cur"]]], "undone": [m[1] for m in UNDO["marks"][UNDO["cur"]:]]}
+    return {"done": [m[1] for m in UNDO["marks"][:UNDO["cur"]]], "undone": [m[1] for m in UNDO["marks"][UNDO["cur"]:]],
+            "made": UNDO.get("made", 0)}
 
 
 @op("undo.record")
@@ -1231,4 +1243,5 @@ def op_undo_record(r):
     marks.append((p, name, UNDO["age"], (back, again)))
     del marks[:-500]
     UNDO["cur"] = len(marks)
+    UNDO["made"] = UNDO.get("made", 0) + 1
     return {"steps": UNDO["cur"]}
