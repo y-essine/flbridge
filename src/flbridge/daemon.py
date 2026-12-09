@@ -126,7 +126,7 @@ class Daemon:
         self.activity_path: Path | None = None
         self.dialogs: list[dict] = []
         self.stuck = False  # a request timed out while a dialog was open: FL waits in it
-        self.inflight: tuple[str, float] | None = None  # (op, since): the request being served
+        self.inflight: tuple[str, float, str | None] | None = None  # (op, since, confirm=): the request served
         self.timed_out: dict[int, str] = {}  # request id -> op, for answers that come late
         self.notification: str | None = None  # id of the "FL is waiting" notification shown
         self.recent: list[str] = []  # the last activity lines, for bar.json
@@ -146,11 +146,13 @@ class Daemon:
 
     def request(self, req: dict) -> dict:
         req = dict(req)
-        timeout = float(req.pop("timeout", 2.0))
+        # confirm=BUTTON: the dialog this request makes FL open is answered with that button by the daemon
+        confirm = str(req["confirm"]) if req.get("confirm") else None
+        timeout = float(req.pop("timeout", 20.0 if confirm else 2.0))
         if self.stuck and self.dialogs:
             return {"ok": False, "err": self.waiting(), "dialog": self.dialogs[0], "waiting": True}
         with self.req_lock:
-            self.inflight = (req.get("op", ""), time.time())
+            self.inflight = (req.get("op", ""), time.time(), confirm)
             self.counts["requests"] += 1
             for attempt, delay in enumerate(RETRY_DELAYS):
                 if delay:
@@ -231,7 +233,11 @@ class Daemon:
             # opened while a request was being served (or just after it timed out): flbridge asked for it
             if self.inflight and time.time() - self.inflight[1] < 5:
                 d["op"] = self.inflight[0]
-            if d.get("op"):
+                if self.inflight[2]:
+                    d["confirm"] = self.inflight[2]
+                    self.inflight = (*self.inflight[:2], None)  # one dialog per request
+                    self.loop.run_in_executor(None, self._confirm, d)
+            if d.get("op") and not d.get("confirm"):
                 self._stuck_behind_dialog()
             self.broadcast({"ev": "dialog", "opened": d, "dialogs": list(now.values())})
         for addr, d in before.items():
@@ -245,6 +251,17 @@ class Daemon:
         if not self.dialogs and self.stuck:
             self.stuck = False
             self.resync.set()  # requests may have been lost meanwhile: re-read FL
+
+    def _confirm(self, d: dict) -> None:
+        """Answer the dialog a confirm= request opened; if that fails it's a dialog like any other."""
+        try:
+            label = dlg.answer(d["title"], d["confirm"])
+            self.activity(f"answered {label} in '{d['title']}' ({d['op']} confirm={d['confirm']})")
+        except (dlg.AnswerError, OSError, subprocess.SubprocessError) as e:
+            self.activity(f"couldn't answer '{d['title']}' for {d['op']}: {e}"[:120])
+            d.pop("confirm", None)
+            if self.loop:
+                self.loop.call_soon_threadsafe(self._stuck_behind_dialog)
 
     def _stuck_behind_dialog(self) -> None:
         if self.stuck or not self.dialogs:

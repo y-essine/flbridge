@@ -62,7 +62,7 @@ def test_daemon_answers_at_once_while_fl_waits_in_a_dialog(monkeypatch):
         return {"id": 7, "ok": False, "timeout": True, "err": "no answer"}, -1
 
     monkeypatch.setattr(d.link, "call", stuck)
-    d.inflight = ("patterns.clear", time.time())
+    d.inflight = ("patterns.clear", time.time(), None)
     d._on_dialogs([{"title": "Confirm", "buttons": ["Ok", "Cancel"], "workspace": "2", "address": "0x1",
                     "since": time.time()}])
     assert d.stuck and d.dialogs[0]["op"] == "patterns.clear"
@@ -137,3 +137,29 @@ def test_bar_json(tmp_path, monkeypatch):
     d.write_bar()
     bar = json.loads((tmp_path / "bar.json").read_text())
     assert bar["connected"] and bar["dialog"]["title"] == "Confirm" and "'Confirm' dialog" in bar["waiting"]
+
+
+def test_confirm_answers_the_dialog_its_request_opened(monkeypatch):
+    from flbridge import dialogs
+
+    d = dm.Daemon()
+    monkeypatch.setattr(d, "activity", lambda line: None)
+    monkeypatch.setenv("FLBRIDGE_NOTIFY", "0")
+    clicked = []
+    monkeypatch.setattr(dialogs, "answer", lambda title, which: clicked.append((title, which)) or "Ok")
+
+    class Loop:  # runs what the daemon hands its event loop at once
+        def run_in_executor(self, pool, fn, *args):
+            fn(*args)
+
+        def call_soon_threadsafe(self, fn, *args):
+            fn(*args)
+
+    d.loop = Loop()
+    d.inflight = ("patterns.clear", time.time(), "ok")
+    confirm = {"title": "Confirm", "buttons": ["Ok", "Cancel"], "workspace": "2", "address": "0x1", "since": 1.0}
+    d._on_dialogs([dict(confirm)])
+    assert clicked == [("Confirm", "ok")] and not d.stuck
+    # a second dialog during the same request is FL's own business: not answered
+    d._on_dialogs([dict(confirm), dict(confirm, address="0x2")])
+    assert clicked == [("Confirm", "ok")] and d.stuck

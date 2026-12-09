@@ -43,7 +43,7 @@ binds to an ALSA port's address once); it holds no state, so it never needs to.
 | Channels | `channels.list`, `channels.get channel= steps=`, `channels.set channel= volume= pan= mute= solo= name= color= track=`, `channels.steps channel= steps=[..] start=`, `channels.select` |
 | Plugins | `plugins.info`, `plugins.params offset= limit= match=`, `plugins.get param=`, `plugins.set param= value=`, `plugins.preset dir=`; target `channel=` or `track= slot=`; `param` is an index or a name. `plugins.catalog kind= match=` (FL's plugin database) |
 | Playlist | `playlist.list start= count= used=`, `playlist.set track= name= color= mute= solo= selected=`, `playlist.selection start= end= (bars) \| clear=`, `markers.list`, `markers.add bar= name=`, `markers.jump` |
-| Channels, arrangement | `channels.add name=\|path= name_as= track=` (a new channel with a plugin, a preset, or an audio file in a Sampler), `patterns.clear pattern= ask=true` (FL asks for a confirmation and blocks until it's answered), `project.path`; `flbridge arrange new NAME\|show\|place PAT:TRACK:BAR[:BARS] [--replace]` (a new project; pattern clips on the playlist; see below) |
+| Channels, arrangement | `channels.add name=\|path= name_as= track=` (a new channel with a plugin, a preset, or an audio file in a Sampler), `patterns.clear pattern= confirm=ok|ask=true` (FL asks for a confirmation and blocks until it's answered: the daemon answers it, or the user does), `project.path`; `flbridge arrange new NAME\|show\|place PAT:TRACK:BAR[:BARS] [--replace]` (a new project; pattern clips on the playlist; see below) |
 | Meters | `meters` (what the plugin hears on Master: RMS ~300 ms and peak per side, 20 bands 40 Hz..16 kHz, dB) |
 | Native plugin | `notes.add channel= pattern= notes=[{key, pos, len, vel, pan, color, pitch}] unit=beats\|steps\|ticks replace=`, `plugins.load channel= name=\|path=` (generator, replaces the channel's), `plugins.add_effect track= name=` (next free slot), `playlist.clip path=` (audio clip), `bridge.ping` |
 | Patterns, project | `patterns.list`, `patterns.select pattern=`, `patterns.set pattern= name= color= length=`, `project.get` |
@@ -80,6 +80,9 @@ or `#32770` (standard dialogs) makes it a dialog, and its buttons are read left 
   a synchronous click at a button's center works on Image-Line's controls (standard buttons get posted
   messages). The notification has the same buttons (`notify-send --action`, it doesn't expire while FL waits);
   one clicked there is clicked in FL, and the notification is closed when the dialog is answered in FL.
+- `confirm=BUTTON` on any request: the first dialog that request makes FL open is answered with that button
+  by the daemon (no notification; the request's timeout becomes 20 s, so its answer arrives normally). A
+  second dialog, or one the click fails on, is handled like any other.
 - Without Hyprland or `fl` nothing is detected: requests time out as before. Checked on FL 26.1.7 with the
   pattern-clear Confirm (detection, both answers, a daemon restart while the dialog was open).
 
@@ -123,7 +126,8 @@ is in it, and `undo` goes back there. What FL measured on 26.1.7:
 Project-file edits (arrange, automate, express, slide, `add-plugin` on the open project) restart FL, which
 clears the marks. `flbridge arrange undo` puts the open project's newest backup (~/.cache/flbridge/backups)
 back and reopens it; the file it replaces becomes the newest backup, so running it again redoes.
-`flbridge add-plugin FILE.flp ...` adds the plugin to closed projects in place (backups too); without a file
+`flbridge add-plugin --check [DIR]` lists which projects (FL's Projects folder, or DIR) have the plugin, reading
+only. `flbridge add-plugin FILE.flp ...` adds the plugin to closed projects in place (backups too); without a file
 it does the open project through a restart.
 
 ## The native plugin (plugin/)

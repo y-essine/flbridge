@@ -71,8 +71,10 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
   `flbridge answer ok|cancel`. Once it's answered, the
   bridge reconnects by itself, and the activity log says how the stuck op ended ("... finished after all").
 - `patterns.clear` always opens such a dialog ("The selected pattern is about to be cleared"). It refuses
-  without `ask=true`; use that only when the user wants it and will click Ok. To empty one channel's notes,
-  use `notes.add ... replace=true` with the new notes.
+  without `confirm=ok` or `ask=true`. `confirm=ok` makes the daemon click Ok itself and the call returns once
+  the pattern is cleared: use it only when the user asked to clear that pattern (it deletes every channel's
+  notes and steps there; `flbridge undo` brings them back). `ask=true` leaves the click to the user. To empty
+  one channel's notes, use `notes.add ... replace=true` with the new notes.
 - Notes go to the selected channel. `notes.add` selects `channel=` itself. An empty notes list does nothing.
 - Ops that restart FL (`arrange`, `automate write`, `express`, `slide`, `add-plugin` without a file) save the
   project first. An untitled project may open a Save As dialog instead: have the user save it once first.

@@ -166,3 +166,19 @@ def test_add_plugin_to_a_project_file(tmp_path, monkeypatch):
     assert _master_plugins(p.read_bytes())[9] == "flbridge"
     (again,) = arrange.add_plugin([p])
     assert again["already"]
+
+
+def test_check_projects(tmp_path):
+    found = sorted((default_prefix() / "drive_c/Program Files/Image-Line").glob(
+        "FL Studio*/Data/Templates/Minimal/Basic with limiter/*.flp"))
+    if not found:
+        pytest.skip("no FL template")
+    b = found[0].read_bytes()
+    (tmp_path / "a.flp").write_bytes(b)
+    (tmp_path / "b.flp").write_bytes(arrange.with_bridge(b)[0])
+    (tmp_path / "Backup").mkdir()
+    (tmp_path / "Backup" / "c.flp").write_bytes(b)
+    (tmp_path / "broken.flp").write_bytes(b"nope")
+    got = arrange.check_projects(tmp_path)
+    assert [Path(p).name for p in got["without"]] == ["a.flp"] and [Path(p).name for p in got["with"]] == ["b.flp"]
+    assert [Path(u["project"]).name for u in got["unusable"]] == ["broken.flp"]

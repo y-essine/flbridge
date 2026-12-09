@@ -373,6 +373,32 @@ def _open_project(prefix: Path) -> Path | None:
         return None
 
 
+def projects_dir(prefix: Path | None = None) -> Path:
+    return user_data(prefix or default_prefix()) / "Image-Line/FL Studio/Projects"
+
+
+def check_projects(root: Path | None = None, prefix: Path | None = None) -> dict:
+    """Which projects under `root` (default: FL's Projects folder, templates and backups left out) have the
+    flbridge plugin. Reads only. {"with": [...], "without": [...], "unusable": [{project, why}]}: the "without"
+    ones `add-plugin FILE...` can fix (Master has a free slot)."""
+    root = (root or projects_dir(prefix)).expanduser()
+    out: dict = {"root": str(root), "with": [], "without": [], "unusable": []}
+    for f in sorted(root.rglob("*.flp")):
+        rel = f.relative_to(root).parts
+        if (root == projects_dir(prefix) and rel[0] == "Templates") or any(x.lower() == "backup" for x in rel[:-1]):
+            continue
+        try:
+            evs = list(flfile.events(flfile.split(f.read_bytes())[1]))
+            if _bridge_slot(evs):
+                out["with"].append(str(f))
+            else:
+                with_bridge(f.read_bytes())  # would it fit?
+                out["without"].append(str(f))
+        except (ArrangeError, OSError, ValueError, struct.error) as e:
+            out["unusable"].append({"project": str(f), "why": str(e) or type(e).__name__})
+    return out
+
+
 def add_plugin(paths: list[Path], prefix: Path | None = None) -> list[dict]:
     """Add the flbridge plugin to Master's last slot of these projects (backups first). No paths: the project
     open in FL (FL saves it, and restarts with the plugin in it). The open project is never edited behind FL's

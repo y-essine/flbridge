@@ -1000,14 +1000,16 @@ def op_patterns_select(r):
 @op("patterns.clear")
 def op_patterns_clear(r):
     """Remove all notes and steps of pattern= (every channel). FL 26 asks "The selected pattern is about to be
-    cleared" first and stops until someone answers, so this needs ask=true: the call then returns at once saying
-    FL waits in that dialog (the daemon notices it and notifies); FL clears the pattern once Ok is clicked."""
+    cleared" first and stops until someone answers, so this needs confirm=ok (the daemon clicks Ok itself and
+    the call returns once the pattern is cleared) or ask=true (the call returns at once saying FL waits in that
+    dialog, the daemon notifies; FL clears the pattern once someone clicks Ok)."""
     pat = int(_need(r, "pattern"))
     if not 1 <= pat <= patterns.patternMax():
         raise OpError("no pattern %d" % pat)
-    if not r.get("ask"):
+    if not (r.get("ask") or r.get("confirm")):
         raise OpError("FL asks for a confirmation before clearing a pattern and blocks until it's answered: "
-                      "pass ask=true and someone clicks Ok in FL (notes.add replace=true clears one channel)")
+                      "pass confirm=ok (the daemon answers it) or ask=true (someone clicks Ok in FL); "
+                      "notes.add replace=true clears one channel")
     patterns.clearPattern(pat)
     return {"pattern": pat}
 

@@ -27,6 +27,7 @@
   flbridge add-plugin [PROJECT.flp ...]
                                      add the flbridge plugin to Master's last slot (backups kept); no file: the
                                      open project (FL saves, restarts with it)
+  flbridge add-plugin --check [DIR]  which projects in FL's Projects folder (or DIR) have the plugin (reads only)
   flbridge bench [N] [SIZE]          round-trip benchmark (SIZE: echo payload bytes)
 
 Arrangement (through the project file: FL saves, flbridge edits, FL restarts with it; a backup is kept):
@@ -316,7 +317,11 @@ def main() -> None:
             from . import arrange
 
             try:
-                _print(arrange.add_plugin([Path(a) for a in rest]))
+                if "--check" in rest:
+                    dirs = [Path(a) for a in rest if a != "--check"]
+                    _print(arrange.check_projects(dirs[0] if dirs else None))
+                else:
+                    _print(arrange.add_plugin([Path(a) for a in rest]))
             except arrange.ArrangeError as e:
                 sys.exit(f"add-plugin: {e}")
         elif cmd in ("express", "automate", "score", "slide"):
