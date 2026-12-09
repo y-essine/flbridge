@@ -212,6 +212,11 @@ def _touched(req):
 
 
 def serve(req, via):
+    if req.get("undo", True):
+        try:
+            ops.checkpoint(req.get("op"), req)
+        except Exception:  # noqa: BLE001  never in the way of the op itself
+            stats["undo_errors"] = stats.get("undo_errors", 0) + 1
     res = _run(req)
     if watching[0] and res.get("ok"):
         _touched(req)
@@ -368,5 +373,6 @@ def OnRefresh(flags):
 
 
 def OnProjectLoad(status):
+    ops.undo_reset()
     dirty.update(transport=True, project=True, patterns=True, mixer_all=True, channels_all=True)
     event("project_load", status=status)

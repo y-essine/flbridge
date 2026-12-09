@@ -203,9 +203,7 @@ def rewrite(change, what: str, prefix: Path | None = None) -> dict:
         raise ArrangeError(f"FL didn't save: {res.get('err')}")
     time.sleep(1.5)
     path = project_path(prefix, saved_since=t)
-    BACKUPS.mkdir(parents=True, exist_ok=True)
-    backup = BACKUPS / f"{path.stem}.{time.strftime('%Y%m%d-%H%M%S')}.flp"
-    shutil.copyfile(path, backup)
+    backup = _backup(path)
     new, result = change(path.read_bytes())
     list(flfile.events(flfile.split(new)[1]))  # parses back
     tmp = path.with_suffix(".flbridge-tmp")
@@ -263,6 +261,166 @@ def _bridge_slot(evs: list[tuple[int, bytes]]) -> tuple[int, list[tuple[int, byt
         return None
     a, b, slot = found[0]
     return slot, evs[a:b]
+
+
+SLOTS = 10  # effect slots per mixer track
+# The flbridge plugin in a mixer slot as FL 26.1.7 saves it (the plugin keeps no state, so no 213 event). In 212
+# the u32 at offset 4 is the slot index (it matches the slot's `98` in all 573 plugin slots of FL's templates);
+# the rest is the plugin window's place.
+BRIDGE_EVENTS = [
+    (201, "flbridge".encode("utf-16-le") + b"\0\0"),
+    (212, bytes.fromhex("0000000002000000020000000000000041010000000000000000000000000000"
+                        "000000000e00000035000000300200004e010000")),
+    (155, bytes(4)), (128, bytes.fromhex("5c656a00")), (41, b"\0"),
+]
+
+
+def _at_slot(plugin: list[tuple[int, bytes]], slot: int) -> list[tuple[int, bytes]]:
+    return [(e, v[:4] + struct.pack("<I", slot) + v[8:]) if e == 212 and len(v) >= 8 else (e, v) for e, v in plugin]
+
+
+def with_bridge(flp: bytes) -> tuple[bytes, int]:
+    """Put the flbridge plugin in Master's last slot, after the effects there, so its meters and `listen` hear
+    what comes out (after a limiter): the effects from the last free slot on move up one. A project that has
+    the plugin is returned as is. Returns (project, slot)."""
+    header, data = flfile.split(flp)
+    evs = list(flfile.events(data))
+    if found := _bridge_slot(evs):
+        return flp, found[0]
+    master = next((n for n, (e, _) in enumerate(evs) if e == 236), None)  # the first insert is Master
+    if master is None:
+        raise ArrangeError("the project has no mixer")
+    slots: list[list[tuple[int, bytes]]] = []
+    plugin: list[tuple[int, bytes]] = []
+    end = master + 1
+    while end < len(evs) and len(slots) < SLOTS and evs[end][0] != 236:
+        e, v = evs[end]
+        if e == 98:
+            if struct.unpack("<H", v)[0] != len(slots):
+                raise ArrangeError("unexpected Master slot layout")
+            slots.append(plugin)
+            plugin = []
+        else:
+            plugin.append((e, v))
+        end += 1
+    if len(slots) != SLOTS or plugin:
+        raise ArrangeError("unexpected Master slot layout")
+    free = [n for n, p in enumerate(slots) if not p]
+    if not free:
+        raise ArrangeError("Master's effect slots are all taken")
+    slots = slots[:free[-1]] + slots[free[-1] + 1:] + [BRIDGE_EVENTS]
+    evs[master + 1:end] = [ev for n, p in enumerate(slots) for ev in [*_at_slot(p, n), (98, struct.pack("<H", n))]]
+    return flfile.join(header, b"".join(flfile.encode(e, v) for e, v in evs)), SLOTS - 1
+
+
+TEMPLATE_BASE = "Minimal/Basic with limiter"  # FL's own default template
+
+
+def template_path(prefix: Path | None = None) -> Path:
+    """Where `make_template` writes: FL lists user templates in File > New from template."""
+    return user_data(prefix or default_prefix()) / "Image-Line/FL Studio/Projects/Templates/flbridge/flbridge.flp"
+
+
+def make_template(base: str = TEMPLATE_BASE, prefix: Path | None = None) -> dict:
+    """Write the `flbridge` template: FL's template `base` (e.g. "Minimal/Empty", or any .flp) with the flbridge
+    plugin on Master. A project started from it is ready for every op, the plugin's included."""
+    prefix = prefix or default_prefix()
+    src = Path(base).expanduser()
+    if src.suffix.lower() != ".flp":
+        found = sorted((prefix / "drive_c/Program Files/Image-Line").glob(
+            f"FL Studio*/Data/Templates/{base}/{Path(base).name}.flp"))
+        if not found:
+            raise ArrangeError(f"no FL template {base!r} (see Data/Templates in FL's folder)")
+        src = found[-1]
+    out, slot = with_bridge(src.read_bytes())
+    dest = template_path(prefix)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(out)
+    return {"template": str(dest), "base": str(src), "track": 0, "slot": slot}
+
+
+def set_default_template(prefix: Path | None = None) -> dict:
+    """Make the flbridge template FL's default (what FL starts with and File > New opens). FL rewrites its
+    settings when it exits, so only while FL is closed."""
+    from .install import fl_key, reg
+
+    prefix = prefix or default_prefix()
+    if fl_running(prefix):
+        raise ArrangeError("FL Studio is running: close it first (it rewrites its settings on exit)")
+    if not template_path(prefix).exists():
+        raise ArrangeError("no flbridge template yet: run `flbridge template` first")
+    user = os.environ.get("USER", "user")
+    win = f"C:\\users\\{user}\\Documents\\Image-Line\\FL Studio\\Projects\\Templates\\flbridge\\flbridge.flp"
+    key = f"HKCU\\Software\\Image-Line\\{fl_key(prefix)}\\General"
+    reg(prefix, "add", key, "/v", "Template", "/d", win, "/f")
+    return {"default_template": win, "registry": f"{key}\\Template"}
+
+
+def _backup(path: Path) -> Path:
+    BACKUPS.mkdir(parents=True, exist_ok=True)
+    backup = BACKUPS / f"{path.stem}.{time.strftime('%Y%m%d-%H%M%S')}.flp"
+    shutil.copyfile(path, backup)
+    return backup
+
+
+def _open_project(prefix: Path) -> Path | None:
+    """The project open in FL, or None when FL (or the bridge) isn't there to say."""
+    if not fl_running(prefix):
+        return None
+    try:
+        return project_path(prefix)
+    except (ArrangeError, OSError):
+        return None
+
+
+def add_plugin(paths: list[Path], prefix: Path | None = None) -> list[dict]:
+    """Add the flbridge plugin to Master's last slot of these projects (backups first). No paths: the project
+    open in FL (FL saves it, and restarts with the plugin in it). The open project is never edited behind FL's
+    back: FL would overwrite the file on its next save."""
+    prefix = prefix or default_prefix()
+    if not paths:
+        return [rewrite(with_bridge, "add-plugin: flbridge on Master", prefix)]
+    open_now = _open_project(prefix)
+    out = []
+    for p in paths:
+        p = p.expanduser().resolve()
+        if open_now and p == open_now.resolve():
+            out.append({"project": str(p), "skipped": "open in FL: run `flbridge add-plugin` with no file"})
+            continue
+        b = p.read_bytes()
+        new, slot = with_bridge(b)
+        if new == b:
+            out.append({"project": str(p), "already": True, "track": 0, "slot": slot})
+            continue
+        backup = _backup(p)
+        tmp = p.with_suffix(".flbridge-tmp")
+        tmp.write_bytes(new)
+        tmp.replace(p)
+        out.append({"project": str(p), "track": 0, "slot": slot, "backup": str(backup)})
+    return out
+
+
+def undo_file(prefix: Path | None = None) -> dict:
+    """Undo the last project-file edit (arrange, automate, express, slide, add-plugin): put the open project's
+    newest backup back and reopen it. The current file is backed up first, so a second undo redoes."""
+    prefix = prefix or default_prefix()
+    t = time.time()
+    res = client.request({"op": "eval", "main": True, "src": "_=transport.globalTransport(midi.FPT_Save, 1)"})
+    if not res.get("ok"):
+        raise ArrangeError(f"FL didn't save: {res.get('err')}")
+    time.sleep(1.5)
+    path = project_path(prefix, saved_since=t)
+    backups = sorted(BACKUPS.glob(f"{path.stem}.*.flp"), key=lambda p: p.stat().st_mtime)
+    if not backups:
+        raise ArrangeError(f"no backup of {path.name} in {BACKUPS}")
+    last = backups[-1]
+    data = last.read_bytes()
+    last.unlink()
+    current = _backup(path)  # may reuse `last`'s name (same second): its content is in `data`
+    path.write_bytes(data)
+    _log(f"undo: {path.name} back to {last.name}, reopening")
+    restart_fl(path, prefix)
+    return {"project": str(path), "restored": last.name, "redo_backup": str(current)}
 
 
 def new_project(name: str, prefix: Path | None = None) -> Path:

@@ -9,6 +9,7 @@ Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
        {"ev": "state", "d": {...}}   changes, as the FL script reports them (merged into the mirror first)
        {"ev": "sync", "state": {...}} the full mirror after (re)connecting to FL
        {"ev": "fl", "connected": bool, ...}
+       {"ev": "dialog", "dialogs": [...], "opened"|"closed": {...}}  FL opened or closed a dialog (dialogs.py)
   {"local": "sync"}                                -> re-read everything from FL now
   {"local": "bench", "n": 200, "size": 0}          -> round-trip benchmark
   {"local": "midi", "msgs": [[0xC0, 5], ...]}       -> send plain MIDI to FL (the selected channel gets it)
@@ -16,6 +17,11 @@ Socket: $XDG_RUNTIME_DIR/flbridge/daemon.sock, one JSON object per line.
 
 Every op that changes something is also written, one line each, to activity.log in the FL script folder: the
 flbridge plugin's window shows the last ones.
+
+While FL shows a dialog that a request is stuck behind (FL's thread waits in it), requests are answered at
+once with an error naming the dialog, its buttons and its workspace, instead of each timing out; status shows
+it, subscribers get a "dialog" event, the activity log (the plugin's window) and a desktop notification say
+FL is waiting. A dialog the user opened themselves only shows in status and events.
 
 Requests are serialized (FL is single-threaded anyway). A request FL refuses with "operation unsafe at
 current time" is retried, first on FL's main thread, then with backoff up to ~1 s; ops are idempotent.
@@ -26,11 +32,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import statistics
+import subprocess
 import threading
 import time
 from pathlib import Path
 
+from .dialogs import DialogWatch
 from .link import PORT_IN, PORT_OUT, Link
 
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "flbridge"
@@ -46,7 +55,7 @@ def describe(req: dict, res: dict) -> str:
     """One line for the activity log: the op and its short arguments, e.g. 'notes.add channel=8 pattern=2 notes=24'."""
     parts = [req["op"]]
     for k, v in req.items():
-        if k in ("op", "main", "timeout", "id"):
+        if k in ("op", "main", "timeout", "id", "undo"):
             continue
         if isinstance(v, (list, tuple)):
             v = len(v)
@@ -108,19 +117,36 @@ class Daemon:
         self.counts = {"requests": 0, "retries": 0, "timeouts": 0, "events": 0, "syncs": 0}
         self.resync = asyncio.Event()
         self.activity_path: Path | None = None
+        self.dialogs: list[dict] = []
+        self.stuck = False  # a request timed out while a dialog was open: FL waits in it
+        self.inflight: tuple[str, float] | None = None  # (op, since): the request being served
+        self.timed_out: dict[int, str] = {}  # request id -> op, for answers that come late
 
     # ------------------------------------------------------------ talking to FL (blocking, worker threads)
+
+    def waiting(self) -> str | None:
+        """Why FL can't answer now, if it's a dialog."""
+        if not self.dialogs:
+            return None
+        d = self.dialogs[0]
+        asked = f", opened by {d['op']}" if d.get("op") else ""
+        buttons = " / ".join(d["buttons"]) or "no buttons found"
+        return (f"FL is waiting for an answer in its '{d['title']}' dialog ({buttons}) on workspace "
+                f"{d['workspace']}{asked}: nothing runs in FL until someone answers it")
 
     def request(self, req: dict) -> dict:
         req = dict(req)
         timeout = float(req.pop("timeout", 2.0))
+        if self.stuck and self.dialogs:
+            return {"ok": False, "err": self.waiting(), "dialog": self.dialogs[0], "waiting": True}
         with self.req_lock:
+            self.inflight = (req.get("op", ""), time.time())
             self.counts["requests"] += 1
             for attempt, delay in enumerate(RETRY_DELAYS):
                 if delay:
                     time.sleep(delay)
                 res, ms = self.link.call(req, timeout)
-                res.pop("id", None)
+                rid = res.pop("id", None)
                 res["rtt_ms"] = round(ms, 3)
                 if res.get("timeout"):
                     self.counts["timeouts"] += 1
@@ -130,6 +156,14 @@ class Daemon:
                 req["main"] = True
             if attempt:
                 res["attempts"] = attempt + 1
+            self.inflight = None
+        if res.get("timeout"):
+            self.timed_out[rid] = req.get("op", "")
+            while len(self.timed_out) > 100:
+                self.timed_out.pop(next(iter(self.timed_out)))
+            if self.dialogs:
+                self._stuck_behind_dialog()
+                res.update(err=self.waiting(), dialog=self.dialogs[0], waiting=True)
         op = req.get("op", "")
         if op and op not in QUIET and not op.endswith(QUIET_SUFFIX):
             self.activity(describe(req, res))
@@ -152,6 +186,51 @@ class Daemon:
                 p.write_bytes(keep[keep.find(b"\n") + 1:])
         except OSError:
             pass
+
+    # ------------------------------------------------------------ FL's dialogs (dialogs.py)
+
+    def _on_dialogs_thread(self, dialogs: list[dict]) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(self._on_dialogs, dialogs)
+
+    def _on_dialogs(self, dialogs: list[dict]) -> None:
+        before = {d["address"]: d for d in self.dialogs}
+        now = {d["address"]: d for d in dialogs}
+        self.dialogs = list(now.values())
+        for addr, d in now.items():
+            if addr in before:
+                d["op"] = before[addr].get("op")
+                continue
+            # opened while a request was being served (or just after it timed out): flbridge asked for it
+            if self.inflight and time.time() - self.inflight[1] < 5:
+                d["op"] = self.inflight[0]
+            if d.get("op"):
+                self._stuck_behind_dialog()
+            self.broadcast({"ev": "dialog", "opened": d, "dialogs": list(now.values())})
+        for addr, d in before.items():
+            if addr not in now:
+                if d.get("op") or self.stuck:
+                    self.activity(f"FL's '{d['title']}' dialog was answered")
+                self.broadcast({"ev": "dialog", "closed": d, "dialogs": list(now.values())})
+        if not self.dialogs and self.stuck:
+            self.stuck = False
+            self.resync.set()  # requests may have been lost meanwhile: re-read FL
+
+    def _stuck_behind_dialog(self) -> None:
+        if self.stuck or not self.dialogs:
+            return
+        self.stuck = True
+        msg = self.waiting()
+        print(f"flbridge: {msg}", flush=True)
+        self.activity("FL waits: '" + self.dialogs[0]["title"] + "', answer it in FL (ws "
+                      + str(self.dialogs[0]["workspace"]) + ")")
+        if os.environ.get("FLBRIDGE_NOTIFY", "1") != "0" and shutil.which("notify-send"):
+            d = self.dialogs[0]
+            subprocess.Popen(["notify-send", "-a", "flbridge", "-i", "dialog-question",
+                              "FL Studio is waiting for you",
+                              f"'{d['title']}' on workspace {d['workspace']}: " + (" / ".join(d["buttons"]) or "answer it")
+                              + (f" (asked by {d['op']})" if d.get("op") else "")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def bench(self, n: int = 200, size: int = 0) -> dict:
         rtts, vias, fails = [], {}, 0
@@ -186,6 +265,12 @@ class Daemon:
             self._set_connected(False, reason="script unloaded")
         elif name == "project_load":
             pass  # the script marks everything dirty and pushes the changes itself
+        elif name == "late":  # the answer to a request that timed out, e.g. one FL sat in a dialog for
+            res = ev.get("res", {})
+            op = self.timed_out.pop(res.get("id"), None)
+            if op and op not in QUIET:
+                self.activity(f"{op} finished after all: " + ("ok" if res.get("ok") else str(res.get("err"))[:40]))
+                ev = {"ev": "late", "op": op, "res": res}
         self.broadcast(ev)
 
     def broadcast(self, ev: dict) -> None:
@@ -261,7 +346,7 @@ class Daemon:
                         await self._stream(send)
                         return
                     if local == "status":
-                        out = {"ok": True, "fl": self.fl, "uptime": round(time.time() - self.started),
+                        out = {"ok": True, "fl": self.fl, "dialogs": self.dialogs, "waiting": self.waiting(), "uptime": round(time.time() - self.started),
                                "counts": self.counts, "subscribers": len(self.subscribers),
                                "ports": {"fl_input": PORT_IN, "fl_output": PORT_OUT},
                                "link": self.link.stats()}
@@ -308,6 +393,7 @@ class Daemon:
         server = await asyncio.start_unix_server(self.handle, path=str(SOCK), limit=64 * 1024 * 1024)
         os.chmod(SOCK, 0o600)
         print(f"flbridge daemon: ports '{PORT_IN}' / '{PORT_OUT}' (held by flbridge portd), socket {SOCK}", flush=True)
+        DialogWatch(self._on_dialogs_thread).start()
         watcher = asyncio.create_task(self.watch_fl())
         try:
             async with server:

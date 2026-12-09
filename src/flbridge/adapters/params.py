@@ -114,7 +114,8 @@ class Probe:
         return _ok(self.call, "plugins.get", **self.args, param=self.param)
 
     def _put(self, v: float) -> None:
-        _ok(self.call, "plugins.set", **self.args, param=self.param, value=v)
+        # probes aren't undo steps: set_value records one for the whole search
+        _ok(self.call, "plugins.set", **self.args, param=self.param, value=v, undo=False)
 
     def lag(self) -> float:
         if self.key not in self.LAGS:
@@ -188,6 +189,8 @@ def set_value(target, name: str | int, value, call: Call = fl_call, raw: bool = 
         except ParamError:
             Probe(target, prm["param"], call).set(prm["value"])  # the search moved it: put it back
             raise
+        at = dict(target_args(target), param=prm["param"])
+        call("undo.record", name="plugins.set", back=dict(at, value=prm["value"]), again=dict(at, value=out[-1]["value"]))
     return out
 
 

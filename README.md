@@ -28,6 +28,11 @@ What it does today:
   - **Adapters:** load a plugin's internal patches by writing its saved state: all 640 JV-1080 patches, 1,056
     Dexed (DX7) voices and 3,008 Surge XT patches, by name.
   - **The lab:** a toolkit for building new adapters.
+- **Undo** (`flbridge undo`, `flbridge redo`): step back and forth through what flbridge changed, with FL's own
+  undo history plus the old values of what FL doesn't record (mute, names, EQ, plugin parameters, steps...).
+  `flbridge arrange undo` undoes project-file edits from their backups.
+- **Agents:** `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands, the conventions and the
+  traps (link it into `~/.claude/skills/`).
 - **Native plugin** (`plugin/`): a no-CRT FL effect built on Linux with clang-cl. It carries the host calls the
   scripting API lacks, a small hardware-style window with meters and the operations as they run, and a
   headless test host that runs it without FL.
@@ -50,7 +55,8 @@ It's experimental and moves fast. [ROADMAP.md](https://github.com/y-essine/flbri
 ```sh
 uv tool install flbridge                  # or pipx install flbridge; carries the prebuilt native plugin
 flbridge install --service                # with FL closed: the controller script, its MIDI ports, the native
-                                          # plugin, a systemd user unit for the daemon
+                                          # plugin, a systemd user unit for the daemon, the flbridge template
+flbridge template --default               # (FL closed) new projects start with the plugin on Master
 fl                                        # start FL; then:
 flbridge status
 flbridge call mixer.set track=1 volume=0.7

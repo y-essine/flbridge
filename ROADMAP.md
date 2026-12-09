@@ -63,10 +63,15 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   playing), the saved score read back (song-time notes per channel), slide notes, and `flbridge express`:
   vibrato, scoops, falls, swells and phrase arcs from a line's notes, in five styles.
 
+- **Everyday use** (2026-12-09): the `flbridge` template (FL's "Basic with limiter" + the plugin last on Master)
+  as FL's default (`flbridge template --default`), `flbridge add-plugin` for older projects, the daemon as a
+  systemd user service, undo/redo of flbridge's changes (FL's own history plus stored old values for what it
+  doesn't record) and of project-file edits, a Claude Code skill (`skills/flbridge`).
+
 ## Next
 1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
    the daemon; granular tools plus a "run Python against `fl`" tool.
-2. **Control plane, what's left**: undo; port what's left of geezoria's catalogue; exercise the "unsafe"
+2. **Control plane, what's left**: a dialog-free `patterns.clear`; port what's left of geezoria's catalogue; exercise the "unsafe"
    retry path; a way round the channel rack's group filter (UI navigation?).
 3. **Plugin dev tools**: the headless test host is done (`flbridge plugin test`); next, live reload in FL (a
    fixed loader DLL that swaps the real one, LockMix around the swap).

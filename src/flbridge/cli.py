@@ -8,6 +8,10 @@
   flbridge update-script             copy the script files and the native plugin (build: plugin/build.sh);
                                      then `flbridge call reload` (ops) or restart FL (script, plugin)
   flbridge uninstall [--force]
+  flbridge template [BASE] [--default]
+                                     write the "flbridge" template (File > New from template): FL's template BASE
+                                     (default "Minimal/Basic with limiter"; or a .flp) with the flbridge plugin on
+                                     Master; --default (FL closed) makes it what FL starts with and File > New opens
   flbridge call OP [k=v ...]         run one op in FL, e.g. flbridge call mixer.set track=1 volume=0.7
                                      (values are JSON when they parse: 1, true, [1,0], "x")
   flbridge ops                       list FL ops with their help
@@ -15,6 +19,11 @@
   flbridge watch                     print FL's changes as they happen
   flbridge eval 'PYTHON'             run Python in FL's controller interpreter (result = value of `_`)
   flbridge status                    daemon and FL connection
+  flbridge undo [N] | redo [N]       undo/redo the last N flbridge ops that changed the project, with FL's own
+                                     undo (changes made in FL since are undone too); undo --list: the ops
+  flbridge add-plugin [PROJECT.flp ...]
+                                     add the flbridge plugin to Master's last slot (backups kept); no file: the
+                                     open project (FL saves, restarts with it)
   flbridge bench [N] [SIZE]          round-trip benchmark (SIZE: echo payload bytes)
 
 Arrangement (through the project file: FL saves, flbridge edits, FL restarts with it; a backup is kept):
@@ -23,6 +32,8 @@ Arrangement (through the project file: FL saves, flbridge edits, FL restarts wit
   flbridge arrange place PAT:TRACK:BAR[:BARS] ... [--replace]
                                      put pattern clips on the playlist, e.g. 1:1:1 2:2:5:4
                                      (FLBRIDGE_FL_START: the command that starts FL, default "fl")
+  flbridge arrange undo              undo the last project-file edit (arrange, automate, express, slide,
+                                     add-plugin): the open project's newest backup goes back; again = redo
 
 Expression and automation (automation clips and note properties, through the project file like arrange):
   flbridge express CHANNEL [--style wind|voice|guitar|strings|synth] [--no-pitch] [--dynamics volume|ccN|
@@ -205,6 +216,16 @@ def main() -> None:
             from .ports import serve
 
             serve()
+        elif cmd == "template":
+            from . import arrange
+
+            args = [a for a in rest if not a.startswith("--")]
+            try:
+                _print(arrange.make_template(*args[:1]))
+                if "--default" in rest:
+                    _print(arrange.set_default_template())
+            except arrange.ArrangeError as e:
+                sys.exit(f"flbridge template: {e}")
         elif cmd in ("install", "uninstall", "update-script"):
             from . import install as inst
 
@@ -212,6 +233,9 @@ def main() -> None:
             if cmd == "install":
                 port = int(rest[rest.index("--port") + 1]) if "--port" in rest else None
                 _print(inst.install(port=port, force=force))
+                from . import arrange
+
+                _print(arrange.make_template())
                 if "--service" in rest:
                     path = inst.write_service()
                     print(f"wrote {path}\nenable it with: systemctl --user enable --now flbridge")
@@ -259,10 +283,26 @@ def main() -> None:
                         f = [int(x) for x in a.split(":")]
                         clips.append({"pattern": f[0], "track": f[1], "bar": f[2], **({"bars": f[3]} if len(f) > 3 else {})})
                     _print(arrange.place(clips, replace="--replace" in rest))
+                elif sub == "undo":
+                    _print(arrange.undo_file())
                 else:
-                    sys.exit("usage: flbridge arrange new NAME | show | place PAT:TRACK:BAR[:BARS] ... [--replace]")
+                    sys.exit("usage: flbridge arrange new NAME | show | place PAT:TRACK:BAR[:BARS] ... [--replace] | undo")
             except arrange.ArrangeError as e:
                 sys.exit(f"arrange: {e}")
+        elif cmd in ("undo", "redo"):
+            n = int(rest[0]) if rest and rest[0] != "--list" else 1
+            res = client.call("undo.list") if "--list" in rest else client.call(cmd, n=n)
+            _print(res)
+            sys.exit(0 if res.get("ok") else 1)
+        elif cmd == "add-plugin":
+            from pathlib import Path
+
+            from . import arrange
+
+            try:
+                _print(arrange.add_plugin([Path(a) for a in rest]))
+            except arrange.ArrangeError as e:
+                sys.exit(f"add-plugin: {e}")
         elif cmd in ("express", "automate", "score", "slide"):
             _expression_cmd(cmd, rest)
         elif cmd == "params":

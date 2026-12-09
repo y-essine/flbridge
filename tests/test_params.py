@@ -50,6 +50,9 @@ class FakePlugin:
         if op == "plugins.set":
             self.values[a["param"]] = a["value"]
             return {"ok": True, "ret": self.info(a["param"])}  # stale text, like a VST
+        if op == "undo.record":
+            self.undo_steps = getattr(self, "undo_steps", []) + [(a["back"], a["again"])]
+            return {"ok": True, "ret": {}}
         raise AssertionError(op)
 
 
@@ -95,7 +98,10 @@ def test_parse():
 
 
 def test_frequency_with_and_without_unit(fl):
+    before = fl.values[next(k for k in PARAMS if PARAMS[k][0] == "High cut")]
     r = pm.set_value("15:0", "High cut", "6 kHz", call=fl)[0]
+    (back, again), = fl.undo_steps  # the whole search is one undo step, from the value before to the one set
+    assert again["value"] == r["value"] and back["value"] == before != r["value"]
     assert pm.parse(r["text"])[0] == pytest.approx(6000, rel=0.01)
     r = pm.set_value("15:0", "High cut", 800, call=fl)[0]  # bare: Hz, even while it shows kHz
     assert pm.parse(r["text"])[0] == pytest.approx(800, rel=0.01)

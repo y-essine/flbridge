@@ -117,3 +117,52 @@ def test_bridge_slot_goes_into_the_template():
     at = next(n for n in range(master + 1, len(t)) if t[n] == (98, struct.pack("<H", slot)))
     t[at:at] = plugin
     assert arrange._bridge_slot(t)[0] == slot
+
+
+def _master_plugins(b):
+    evs = list(flfile.events(flfile.split(b)[1]))
+    m = next(n for n, (e, _) in enumerate(evs) if e == 236)
+    out, name = {}, None
+    for e, v in evs[m + 1:]:
+        if e == 236:
+            break
+        if e == 201:
+            name = v.decode("utf-16-le").rstrip("\0")
+        elif e == 212:
+            at = struct.unpack_from("<I", v, 4)[0]
+        elif e == 98:
+            if name:
+                assert at == struct.unpack("<H", v)[0]
+                out[at] = name
+            name = None
+    return out
+
+
+def test_with_bridge_puts_it_last_on_master_and_keeps_the_effects():
+    templates = sorted((default_prefix() / "drive_c/Program Files/Image-Line").glob("FL Studio*/Data/Templates/**/*.flp"))
+    if not templates:
+        pytest.skip("no FL templates")
+    for t in templates:
+        b = t.read_bytes()
+        before = _master_plugins(b)
+        new, slot = arrange.with_bridge(b)
+        after = _master_plugins(new)
+        assert slot == 9 and after[9] == "flbridge", t
+        assert [after[s] for s in sorted(after) if s != 9] == [before[s] for s in sorted(before)], t
+        assert arrange.with_bridge(new) == (new, 9)
+        flfile.split(new)  # still a valid file
+
+
+def test_add_plugin_to_a_project_file(tmp_path, monkeypatch):
+    src = next((p for p in PROJECTS if fl26(p) and not arrange._bridge_slot(list(flfile.events(flfile.split(p.read_bytes())[1])))), None)
+    if src is None:
+        pytest.skip("no FL 26 project without the plugin")
+    p = tmp_path / "song.flp"
+    p.write_bytes(src.read_bytes())
+    monkeypatch.setattr(arrange, "BACKUPS", tmp_path / "backups")
+    monkeypatch.setattr(arrange, "_open_project", lambda prefix: None)
+    (res,) = arrange.add_plugin([p])
+    assert res["slot"] == 9 and Path(res["backup"]).read_bytes() == src.read_bytes()
+    assert _master_plugins(p.read_bytes())[9] == "flbridge"
+    (again,) = arrange.add_plugin([p])
+    assert again["already"]

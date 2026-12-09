@@ -865,13 +865,22 @@ def op_channels_set(r):
 
 @op("channels.steps")
 def op_channels_steps(r):
-    """Set step-sequencer steps of channel= in the current pattern: steps=[0/1, ...] from start= (default 0)."""
+    """Set step-sequencer steps of channel= in the current pattern (or pattern=, made current for the change):
+    steps=[0/1, ...] from start= (default 0)."""
     i = _channel(r)
     start = int(r.get("start", 0))
     steps = _need(r, "steps")
-    for n, v in enumerate(steps):
-        channels.setGridBit(i, start + n, 1 if v else 0, True)
-    return [channels.getGridBit(i, start + n, True) for n in range(len(steps))]
+    cur = patterns.patternNumber()
+    pat = int(r.get("pattern", cur))
+    if pat != cur:
+        patterns.jumpToPattern(pat)
+    try:
+        for n, v in enumerate(steps):
+            channels.setGridBit(i, start + n, 1 if v else 0, True)
+        return [channels.getGridBit(i, start + n, True) for n in range(len(steps))]
+    finally:
+        if pat != cur:
+            patterns.jumpToPattern(cur)
 
 
 @op("channels.select")
@@ -990,10 +999,15 @@ def op_patterns_select(r):
 
 @op("patterns.clear")
 def op_patterns_clear(r):
-    """Remove all notes and steps of pattern= (every channel)."""
+    """Remove all notes and steps of pattern= (every channel). FL 26 asks "The selected pattern is about to be
+    cleared" first and stops until someone answers, so this needs ask=true: the call then returns at once saying
+    FL waits in that dialog (the daemon notices it and notifies); FL clears the pattern once Ok is clicked."""
     pat = int(_need(r, "pattern"))
     if not 1 <= pat <= patterns.patternMax():
         raise OpError("no pattern %d" % pat)
+    if not r.get("ask"):
+        raise OpError("FL asks for a confirmation before clearing a pattern and blocks until it's answered: "
+                      "pass ask=true and someone clicks Ok in FL (notes.add replace=true clears one channel)")
     patterns.clearPattern(pat)
     return {"pattern": pat}
 
@@ -1016,3 +1030,180 @@ def op_patterns_set(r):
 def op_project(r):
     """Title, author, genre, unsaved-changes flag, PPQ."""
     return project_state()
+
+
+# ------------------------------------------------------------------ undo
+# FL records the changes the API makes in its own undo history (26.1.7: one entry per mixer.set field, and
+# general.restoreUndoLevel(n) goes back to n entries before the newest). So flbridge adds nothing to that
+# history: before an op that may change the project it remembers where FL is in it, and `undo` goes back there.
+# FL's history is a ring (100 entries by default): getUndoHistoryPos() is the newest entry's place in it (1..N,
+# wrapping once full) and getUndoHistoryLast() how far back FL is now. A change made after an undo drops the
+# undone entries (count and pos go back, then on). A mark is the ring place of the entry FL is at before the op.
+
+# marks: [(ring place, op, age, inverse)], marks[:cur] done, marks[cur:] undone (redo). age: entries FL has added
+# so far (as seen from pos at each look; a ring overwrites old entries, so a mark older than the ring is refused).
+# inverse: (undo request, redo request) for what the op changes that FL's history doesn't record, or None.
+UNDO = {"marks": [], "cur": 0, "age": 0, "seen": None}
+NO_MARK = {"snapshot", "tempo.get", "mixer.peaks", "meters", "listen.rec", "bridge.ping", "project.path",
+           "project.get", "plugins.catalog", "undo", "redo", "undo.list", "undo.record",
+           # not ops of this module, served by the script itself
+           "ping", "echo", "hello", "stats", "probe", "watch", "ops", "reload", "eval"}
+READ_SUFFIXES = (".get", ".list", ".info", ".params", ".slots", ".select", ".selection", ".jump")
+
+
+def _look():
+    """Read FL's history; count the entries added since the last look (pos went back with the same count: the
+    ring wrapped; with fewer entries: undone ones were dropped)."""
+    pos, count = general.getUndoHistoryPos(), general.getUndoHistoryCount()
+    p0, c0 = UNDO["seen"] or (pos, count)
+    d = pos - p0
+    if d < 0:
+        d = d + count if count == c0 else 0
+    UNDO["age"] += d
+    UNDO["seen"] = (pos, count)
+    return pos, count
+
+
+def _place():
+    pos, count = _look()
+    p = pos - general.getUndoHistoryLast()
+    return p + count if p < 1 else p
+
+
+# What FL's history doesn't record (probed on 26.1.7: the op adds no entry). For these flbridge keeps the old
+# values and sets them back on undo; redo runs the request again. Fields FL does record are left to FL:
+# setting them would add an entry and drop FL's redo.
+UNRECORDED = {"mixer.set": ("mute", "solo", "arm", "enabled", "name", "color"),
+              "playlist.set": ("name", "color", "mute", "solo", "selected"),
+              "patterns.set": ("name", "color", "length"),
+              "mixer.eq": ("gain", "freq", "bw")}
+
+
+def _inverse(name, r):
+    keys = [k for k in UNRECORDED.get(name, ()) if k in r]
+    if name == "mixer.set" and keys:
+        at = {"track": _track(r)}
+        old = track_state(at["track"])
+    elif name == "playlist.set" and keys:
+        at = {"track": _pl_track(r)}
+        old = _pl_state(at["track"])
+    elif name == "patterns.set" and keys:
+        at = {"pattern": int(_need(r, "pattern"))}
+        old = op_patterns_set(at)
+    elif name == "mixer.eq" and keys:
+        at = {"track": _track(r), "band": int(_need(r, "band"))}
+        old = {"gain": mixer.getEqGain(at["track"], at["band"]), "freq": mixer.getEqFrequency(at["track"], at["band"]),
+               "bw": mixer.getEqBandwidth(at["track"], at["band"])}
+    elif name == "plugins.set":
+        idx, slot, g, _ = _target(r)
+        k = _param(r, idx, slot, g)
+        at = dict({"channel": idx} if slot == -1 else {"track": idx, "slot": slot}, param=k)
+        keys, old = ["value"], {"value": plugins.getParamValue(k, idx, slot, g)}
+    elif name == "channels.steps":
+        cur = patterns.patternNumber()
+        at = {"channel": _channel(r), "start": int(r.get("start", 0)), "pattern": int(r.get("pattern", cur))}
+        keys = ["steps"]
+        if at["pattern"] != cur:
+            patterns.jumpToPattern(at["pattern"])
+        try:
+            old = {"steps": [channels.getGridBit(at["channel"], at["start"] + n, True)
+                             for n in range(len(_need(r, "steps")))]}
+        finally:
+            if at["pattern"] != cur:
+                patterns.jumpToPattern(cur)
+    else:
+        return None
+    return dict(at, op=name, **{k: old[k] for k in keys}), dict(at, op=name, **{k: r[k] for k in keys})
+
+
+def _replay(reqs):
+    for q in reqs:
+        OPS[q["op"]](q)
+
+
+def checkpoint(name, r=None):
+    """Called by the script before each request (not for ones with "undo": false)."""
+    if general is None or not name or name in NO_MARK or name.endswith(READ_SUFFIXES) or name.startswith("transport."):
+        return
+    inv = _inverse(name, r or {})
+    p = _place()
+    marks = UNDO["marks"]
+    del marks[UNDO["cur"]:]  # FL drops its undone entries on this change: so do we
+    if marks and marks[-1][0] == p and marks[-1][3] is None:  # the op before changed nothing: this one's mark now
+        marks[-1] = (p, name, marks[-1][2], inv)
+    else:
+        marks.append((p, name, UNDO["age"], inv))
+    del marks[:-500]
+    UNDO["cur"] = len(marks)
+
+
+def undo_reset():
+    UNDO.update(marks=[], cur=0, age=0, seen=None)
+
+
+def _go(mark):
+    place, _, age, _ = mark
+    pos, count = _look()
+    level = pos - place
+    if level < 0:
+        level += count
+    if not 0 <= level < count or UNDO["age"] - age >= count:
+        raise OpError("FL's undo history doesn't reach that far back any more")
+    general.restoreUndoLevel(level)
+    return level
+
+
+@op("undo")
+def op_undo(r):
+    """Undo the last flbridge op that changed the project, with FL's own undo (so what you changed in FL since
+    is undone too); n= ops at once. Again goes further back; `redo` forward. eval and transport ops don't
+    count, and opening a project clears the list."""
+    n = int(r.get("n", 1))
+    if UNDO["cur"] < n:
+        raise OpError("nothing of flbridge's to undo" if not UNDO["cur"] else
+                      "only %d flbridge op(s) to undo" % UNDO["cur"])
+    at = UNDO["cur"] - n
+    level = _go(UNDO["marks"][at])
+    _replay([m[3][0] for m in reversed(UNDO["marks"][at:UNDO["cur"]]) if m[3]])
+    UNDO["cur"] = at
+    return {"undone": [m[1] for m in UNDO["marks"][at:at + n]], "level": level, "left": at}
+
+
+@op("redo")
+def op_redo(r):
+    """Redo what `undo` undid (n= ops at once)."""
+    marks, n = UNDO["marks"], int(r.get("n", 1))
+    if UNDO["cur"] + n > len(marks):
+        raise OpError("nothing to redo" if UNDO["cur"] == len(marks) else "only %d op(s) to redo" % (len(marks) - UNDO["cur"]))
+    at = UNDO["cur"] + n
+    level = _go(marks[at]) if at < len(marks) else general.restoreUndoLevel(0) or 0
+    _replay([m[3][1] for m in marks[at - n:at] if m[3]])
+    done, UNDO["cur"] = [m[1] for m in marks[at - n:at]], at
+    return {"redone": done, "level": level, "left": len(marks) - at}
+
+
+@op("undo.list")
+def op_undo_list(r):
+    """flbridge's undo marks, oldest first: op names, done ones then undone ones (redo)."""
+    return {"done": [m[1] for m in UNDO["marks"][:UNDO["cur"]]], "undone": [m[1] for m in UNDO["marks"][UNDO["cur"]:]]}
+
+
+@op("undo.record")
+def op_undo_record(r):
+    """Add an undo step for a change FL's history doesn't record, made by requests sent with "undo": false
+    (e.g. `flbridge params set`, which searches for the value): name=, back= (the request that undoes it),
+    again= (the one that redoes it). Both run as ops; give each its target and values."""
+    back, again = dict(_need(r, "back")), dict(_need(r, "again"))
+    name = str(r.get("name", back.get("op", "")))
+    back.setdefault("op", name)
+    again.setdefault("op", name)
+    for q in (back, again):
+        if q["op"] not in OPS:
+            raise OpError("unknown op %r" % q["op"])
+    p = _place()
+    marks = UNDO["marks"]
+    del marks[UNDO["cur"]:]
+    marks.append((p, name, UNDO["age"], (back, again)))
+    del marks[:-500]
+    UNDO["cur"] = len(marks)
+    return {"steps": UNDO["cur"]}

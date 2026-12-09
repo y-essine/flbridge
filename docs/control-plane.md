@@ -43,7 +43,7 @@ binds to an ALSA port's address once); it holds no state, so it never needs to.
 | Channels | `channels.list`, `channels.get channel= steps=`, `channels.set channel= volume= pan= mute= solo= name= color= track=`, `channels.steps channel= steps=[..] start=`, `channels.select` |
 | Plugins | `plugins.info`, `plugins.params offset= limit= match=`, `plugins.get param=`, `plugins.set param= value=`, `plugins.preset dir=`; target `channel=` or `track= slot=`; `param` is an index or a name. `plugins.catalog kind= match=` (FL's plugin database) |
 | Playlist | `playlist.list start= count= used=`, `playlist.set track= name= color= mute= solo= selected=`, `playlist.selection start= end= (bars) \| clear=`, `markers.list`, `markers.add bar= name=`, `markers.jump` |
-| Channels, arrangement | `channels.add name=\|path= name_as= track=` (a new channel with a plugin, a preset, or an audio file in a Sampler), `patterns.clear pattern=`, `project.path`; `flbridge arrange new NAME\|show\|place PAT:TRACK:BAR[:BARS] [--replace]` (a new project; pattern clips on the playlist; see below) |
+| Channels, arrangement | `channels.add name=\|path= name_as= track=` (a new channel with a plugin, a preset, or an audio file in a Sampler), `patterns.clear pattern= ask=true` (FL asks for a confirmation and blocks until it's answered), `project.path`; `flbridge arrange new NAME\|show\|place PAT:TRACK:BAR[:BARS] [--replace]` (a new project; pattern clips on the playlist; see below) |
 | Meters | `meters` (what the plugin hears on Master: RMS ~300 ms and peak per side, 20 bands 40 Hz..16 kHz, dB) |
 | Native plugin | `notes.add channel= pattern= notes=[{key, pos, len, vel, pan, color, pitch}] unit=beats\|steps\|ticks replace=`, `plugins.load channel= name=\|path=` (generator, replaces the channel's), `plugins.add_effect track= name=` (next free slot), `playlist.clip path=` (audio clip), `bridge.ping` |
 | Patterns, project | `patterns.list`, `patterns.select pattern=`, `patterns.set pattern= name= color= length=`, `project.get` |
@@ -54,6 +54,59 @@ Indices: mixer tracks 0-based (0 = Master), mixer slots 0-based, channels by glo
 playlist tracks and bars 1-based. Values: faders 0..1 (mixer 0.8 = 0 dB; `db=` sets by dB from a measured table of
 FL's fader law, state also has `db`), pan -1..1, colors `#RRGGBB`. Setters take explicit values and are
 idempotent, so retrying is safe (not `markers.add`, `plugins.add_effect`, `playlist.clip`: they add).
+
+## FL's dialogs (src/flbridge/dialogs.py)
+
+A dialog FL opens and waits on (a "Confirm" before `patterns.clear`, a warning on save, an error) holds the
+thread that opened it: the script call that opened it doesn't return, and every request after it times out.
+The daemon watches Hyprland's event socket (`.socket2.sock`: windows opening, closing, retitled) for FL
+windows (class `fl64.exe`). For a titled one that isn't FL's main window it runs `fl windows`
+(fl-studio-linux: FL's Win32 windows from inside its sandbox). A Win32 class `TMsgForm` (FL's message boxes)
+or `#32770` (standard dialogs) makes it a dialog, and its buttons are read left to right.
+- FL draws the texts of its message boxes itself: the message (`TQuickMemo`) and the buttons
+  (`TQuickFocusBtn`) answer neither GetWindowText nor WM_GETTEXT. So a dialog is reported by its title, the
+  op that was running when it opened, and its buttons where known (`dialogs.KNOWN_BUTTONS`: "Confirm" is
+  Ok / Cancel).
+- When a request is stuck behind a dialog (it timed out while one was open, or the dialog opened while it
+  ran), later requests are answered at once with `"waiting": true` and an error naming the dialog, its
+  buttons and its workspace. `flbridge status` has `waiting` and `dialogs`; subscribers get
+  `{"ev": "dialog", "opened"|"closed": ...}`; the activity log (the plugin's window) gets "FL waits: ...";
+  `notify-send` says so on the desktop (`FLBRIDGE_NOTIFY=0`: no notification). A dialog the user opened
+  themselves blocks nothing of flbridge's and is only listed.
+- When it's answered: the daemon re-syncs, and the stuck op's own answer (which arrives late) is logged:
+  "patterns.clear finished after all: ok".
+- Without Hyprland or `fl` nothing is detected: requests time out as before. Checked on FL 26.1.7 with the
+  pattern-clear Confirm (detection, both answers, a daemon restart while the dialog was open).
+
+## Undo (`flbridge undo|redo [N]`, `undo --list`; ops `undo`, `redo`, `undo.list`, `undo.record`)
+
+FL records most changes the scripting API makes in its own undo history, and `general.restoreUndoLevel(n)`
+goes to n entries before the newest. So the script adds nothing to that history: before each request that may
+change the project (not reads, transport, `eval`, or requests sent with `"undo": false`) it remembers where FL
+is in it, and `undo` goes back there. What FL measured on 26.1.7:
+- Recorded (one or more entries): mixer volume, pan, stereo separation, routing, slot mix/enabled; everything
+  `channels.set` changes; tempo; markers; notes (`notes.add`, through the native plugin).
+- Not recorded: mixer mute, solo, arm, enabled, name, color; `playlist.set`; `patterns.set`; `mixer.eq`;
+  plugin parameters; steps. For these the script keeps the old values before the op and sets them back on undo
+  (redo runs the request again). Fields FL records are left to FL: setting them would add an entry and drop
+  FL's redo. `flbridge params set` searches by setting the parameter many times; its probes go with
+  `"undo": false` and it records one step (`undo.record`) from the value before to the one set.
+- `general.saveUndo(name, flags)` adds an entry, but with `UF_Plugin` or `UF_SS` it doesn't capture plugin
+  parameters or steps: going back to it changes neither.
+- The history is a ring (100 entries by default: `UndoCapacitySelect` in the registry): `getUndoHistoryPos()` is the
+  newest entry's place in it (1..N, wrapping once full), `getUndoHistoryLast()` how far back FL is now.
+  A change made after an undo drops the undone entries (count and pos go back, then on). A mark is a ring place
+  plus the number of entries seen so far, so one older than the ring is refused rather than mistaken.
+- Undo goes to the state before the op, so changes made in FL after it are undone too. Opening a project
+  clears the marks. Not undone: ops FL doesn't record that have no stored old values (`channels.add`,
+  `plugins.load`, `plugins.add_effect`, `playlist.clip`).
+- tests/test_undo.py runs the marks against a model of that ring.
+
+Project-file edits (arrange, automate, express, slide, `add-plugin` on the open project) restart FL, which
+clears the marks. `flbridge arrange undo` puts the open project's newest backup (~/.cache/flbridge/backups)
+back and reopens it; the file it replaces becomes the newest backup, so running it again redoes.
+`flbridge add-plugin FILE.flp ...` adds the plugin to closed projects in place (backups too); without a file
+it does the open project through a restart.
 
 ## The native plugin (plugin/)
 
@@ -72,8 +125,12 @@ plugin/build.sh                 # clang-cl + lld-link against Wine's headers/imp
 flbridge update-script          # also copies it to Plugins/Fruity/Effects/flbridge/ (install does too)
 ```
 
-Once, in FL: Options > Manage plugins > Find installed plugins, then put "flbridge" in any mixer slot (Master
-is fine) and keep it in your template. A new build needs FL restarted.
+Once, in FL: Options > Manage plugins > Find installed plugins. Then start projects from the `flbridge` template
+(File > New from template), which `flbridge install` and `flbridge template` write: FL's "Basic with limiter"
+with the plugin in Master's last slot, after the limiter (`flbridge template BASE` for another base).
+`flbridge template --default`, with FL closed, makes it FL's default (registry `General\Template`), so every
+new project has the plugin. Older projects: put "flbridge" in any Master slot by hand. A new build needs FL
+restarted.
 
 What FL 26.1.7 does (checked by screenshot):
 - Notes go to the *selected* channel whatever `ChanNum` says, so `notes.add` selects `channel=` first; it jumps to

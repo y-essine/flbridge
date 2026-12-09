@@ -75,6 +75,8 @@ class Link:
                     if slot:
                         slot[1].extend((got[1], t))
                         slot[0].set()
+                    else:  # its request timed out (e.g. FL sat in a dialog): the daemon may want to know
+                        self.on_event({"ev": "late", "res": got[1]})
                     return
         except Exception as e:  # noqa: BLE001
             self.errors = (self.errors + [f"decode: {e!r}"])[-20:]
