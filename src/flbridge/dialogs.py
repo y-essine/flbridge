@@ -66,9 +66,15 @@ def parse_wenum(out: str) -> dict[str, list[str]]:
     """`fl windows` output -> {dialog title: [button texts, left to right]} ("button 1".. when FL drew them)."""
     found: dict[str, list[tuple[int, str]]] = {}
     current = None
+    # any window FL's main window waits on: while a modal form is up the main window is disabled, and the form
+    # (owned by it) is the one enabled window (FL 26's "Save as" is a TNewProjForm, not a message box)
+    main = next((m for m in re.finditer(r"^TOP (\S+) .*?en=(\d) .*?class='TFruityLoopsMainForm'", out, re.M)), None)
+    modal_owner = main.group(1) if main and main.group(2) == "0" else None
     for line in out.splitlines():
         if m := _TOP.match(line):
-            current = m.group(2) if m.group(1) in DIALOG_CLASSES else None
+            owned = (modal_owner is not None and f"owner={modal_owner}" in line and " vis=1 " in line
+                     and " en=1 " in line and m.group(2))
+            current = m.group(2) if m.group(1) in DIALOG_CLASSES or owned else None
             if current is not None:
                 found[current] = []
         elif current is not None and (m := _CHILD.match(line)) and m.group(1) in BUTTON_CLASSES:
@@ -121,11 +127,16 @@ def button_places(title: str, run=subprocess.run) -> list[tuple[str, int, int, s
 
 def answer(title: str, which: str, run=subprocess.run) -> str:
     """Click a button of FL's dialog `title`: by label ("ok", "cancel", "yes", case ignored) or 1-based
-    position from the left. Returns the label clicked."""
-    buttons = button_places(title, run)
-    if not buttons:
-        raise AnswerError(f"no buttons found in '{title}' (is it still open?)")
+    position from the left; "close" (or "cancel" when it has no Cancel button) closes the window, which FL takes
+    as Cancel. Returns the label clicked."""
     want = which.strip().lower()
+    buttons = button_places(title, run)
+    if want == "close" or (want == "cancel" and not any(b[0].lower() == "cancel" for b in buttons)):
+        if run([_fl(), "wine", _fbclick(), title, "--close"], capture_output=True, text=True, timeout=20).returncode:
+            raise AnswerError(f"couldn't close '{title}' (is it still open?)")
+        return "close"
+    if not buttons:
+        raise AnswerError(f"no buttons found in '{title}': `close` (= Cancel) closes it")
     pick = next((b for b in buttons if b[0].lower() == want), None)
     if pick is None and want.isdigit() and 1 <= int(want) <= len(buttons):
         pick = buttons[int(want) - 1]

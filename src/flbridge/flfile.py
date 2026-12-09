@@ -164,3 +164,50 @@ def scan_vst_states(paths: list[Path], name: str) -> list[tuple[Path, bytes]]:
             if b[:4] == b"FLhd" and name.encode() in b:
                 found += [(f, s) for s in find_vst_states(b, name)]
     return found
+
+
+NEW_CHANNEL, MIXER_SLOT, INSERT = 64, 98, 236  # a channel's events start at 64 <index>; a mixer slot's end at 98 <slot>
+
+
+def plugin_state(b: bytes, channel: int | None = None, track: int | None = None, slot: int | None = None
+                 ) -> tuple[bytes, bytes]:
+    """(201 name event value, 213 state) of the plugin on a channel (FL's global channel index) or in a mixer
+    slot, in an FL project. Raises ValueError if there's no plugin there."""
+    evs = list(events(split(b)[1]))
+    if channel is not None:
+        start = next((n for n, (e, v) in enumerate(evs) if e == NEW_CHANNEL and struct.unpack("<H", v[:2])[0] == channel), None)
+        if start is None:
+            raise ValueError(f"no channel {channel} in the project")
+        end = next((n for n in range(start + 1, len(evs)) if evs[n][0] in (NEW_CHANNEL, INSERT)), len(evs))
+        block = evs[start:end]
+    else:
+        inserts = [n for n, (e, _) in enumerate(evs) if e == INSERT]
+        if track is None or not 0 <= track < len(inserts):
+            raise ValueError(f"no mixer track {track} in the project")
+        i, plugin = inserts[track] + 1, []
+        nxt = inserts[track + 1] if track + 1 < len(inserts) else len(evs)
+        block = None
+        while i < nxt:
+            e, v = evs[i]
+            if e == MIXER_SLOT:
+                if struct.unpack("<H", v[:2])[0] == slot:
+                    block = plugin
+                    break
+                plugin = []
+            else:
+                plugin.append((e, v))
+            i += 1
+        if block is None:
+            raise ValueError(f"no slot {slot} on mixer track {track}")
+    name = next((v for e, v in block if e == 201), None)
+    state = next((v for e, v in block if e == WRAPPER), None)
+    if name is None or state is None:
+        raise ValueError("no plugin with a saved state there")
+    return name, state
+
+
+def with_plugin_state(preset: bytes, state: bytes) -> bytes:
+    """A plugin's database preset (.fst: version, name, 212) with `state` as its 213: a preset of that sound."""
+    header, data = split(preset)
+    evs = [(e, v) for e, v in events(data) if e != WRAPPER] + [(WRAPPER, state)]
+    return join(header, b"".join(encode(e, v) for e, v in evs))

@@ -28,10 +28,13 @@
                                      add the flbridge plugin to Master's last slot (backups kept); no file: the
                                      open project (FL saves, restarts with it)
   flbridge add-plugin --check [DIR]  which projects in FL's Projects folder (or DIR) have the plugin (reads only)
+  flbridge mcp                       an MCP server (stdio) for agents and apps: claude mcp add flbridge -- flbridge mcp
   flbridge bench [N] [SIZE]          round-trip benchmark (SIZE: echo payload bytes)
 
 Arrangement (through the project file: FL saves, flbridge edits, FL restarts with it; a backup is kept):
-  flbridge arrange new NAME          start project NAME (FL's empty template + the flbridge plugin) and open it
+  flbridge arrange new NAME [--discard]
+                                     start project NAME (the flbridge template) and open it; the open project is
+                                     saved first (--discard: an untitled one is dropped, not saved)
   flbridge arrange show              the pattern/audio clips on the playlist (as of the last save)
   flbridge arrange place PAT:TRACK:BAR[:BARS] ... [--replace]
                                      put pattern clips on the playlist, e.g. 1:1:1 2:2:5:4
@@ -64,6 +67,11 @@ Listening and plugin development:
                                      build the native plugin and run it in the headless test host (no FL):
                                      pass-through, meters, editor open/close, a capture in build/host/ui.png
 
+Plugins:
+  flbridge plugins [WORDS] [--instruments|--effects]
+                                     the plugins FL can load (its plugin database: FL's own, VST, VST3, CLAP)
+  flbridge plugins --missing         plugin files FL hasn't scanned, and Linux-only plugins it can't load
+
 Sounds: parameters, presets, adapters (docs/adapters.md). TARGET: a channel ("9") or mixer track:slot ("15:0"):
   flbridge params TARGET [MATCH]     a plugin's parameters with their values as it shows them
   flbridge params set TARGET NAME VALUE [--raw]
@@ -76,6 +84,11 @@ Sounds: parameters, presets, adapters (docs/adapters.md). TARGET: a channel ("9"
   flbridge presets load CHANNEL|new|TRACK:new WORDS [--plugin P]
                                      load the one preset WORDS means into a channel, a new channel, or a new
                                      effect slot on a mixer track
+  flbridge presets of TARGET [WORDS] the plugin's own preset list (FL plugins: factory presets; VSTs: programs)
+  flbridge presets pick TARGET NAME|#N  go to one of them (exact name, words in one name, or index)
+  flbridge presets save TARGET NAME [--overwrite]
+                                     save the sound of any plugin (FL's, VST2, VST3) on TARGET as your preset
+                                     (FL's browser lists it; presets load finds it). FL saves the project first
   flbridge lab capture CHANNEL LABEL   keep a VST's state (saves the open project: use a scratch one)
   flbridge lab list [PLUGIN]         the captures
   flbridge lab diff A B              what changed: format, byte runs read as numbers, XML, records, params
@@ -194,6 +207,11 @@ def main() -> None:
         return
     cmd, rest = args[0], args[1:]
     try:
+        if cmd == "mcp":
+            from .mcp import main as serve
+
+            serve()
+            return
         if cmd in ("daemon", "hub"):
             from .daemon import main as run
 
@@ -278,8 +296,8 @@ def main() -> None:
                 if sub == "show":
                     for c in arrange.clips():
                         print(json.dumps(c))
-                elif sub == "new" and len(rest) == 2:
-                    print(arrange.new_project(rest[1]))
+                elif sub == "new" and len(rest) in (2, 3) and rest[2:] in ([], ["--discard"]):
+                    print(arrange.new_project(rest[1], discard=rest[2:] == ["--discard"]))
                 elif sub == "place" and len(rest) > 1:
                     specs = [a for a in rest[1:] if not a.startswith("--")]
                     clips = []
@@ -326,6 +344,28 @@ def main() -> None:
                 sys.exit(f"add-plugin: {e}")
         elif cmd in ("express", "automate", "score", "slide"):
             _expression_cmd(cmd, rest)
+        elif cmd == "plugins":
+            from . import plugins as pl
+
+            if "--missing" in rest:
+                got = pl.missing()
+                if got["not_scanned"]:
+                    print("In FL's prefix but not scanned (run `fl scan-plugins`):")
+                    for p in got["not_scanned"]:
+                        print(f"  {'/'.join(p['formats']):<14} {p['name']}" + (f" ({p['count']} plugins)" if p["count"] > 1 else ""))
+                if got["linux_only"]:
+                    print("Linux builds only (FL under Wine needs the Windows build, installed into its prefix):")
+                    for p in got["linux_only"]:
+                        print(f"  {'/'.join(p['formats']):<14} {p['name']}" + (f" ({p['count']} plugins)" if p["count"] > 1 else ""))
+                if not any(got.values()):
+                    print("FL knows every plugin installed here")
+            else:
+                kind = "generators" if "--instruments" in rest else "effects" if "--effects" in rest else None
+                words = [a for a in rest if not a.startswith("--")]
+                hits = [p for p in pl.catalog(kind=kind) if all(w.lower() in p["name"].lower() for w in words)]
+                for p in hits:
+                    print(f"{'instrument' if p['kind'] == 'generator' else 'effect':<10} {p['family']:<6} {p['name']}")
+                print(f"({len(hits)})", file=sys.stderr)
         elif cmd == "params":
             from .adapters import params as pm
 
@@ -333,7 +373,8 @@ def main() -> None:
             rest = [a for a in rest if a != "--raw"]
             if rest[:1] == ["set"] and len(rest) == 4:
                 for r in pm.set_value(rest[1], rest[2], rest[3], raw=raw):
-                    print(f"{r['param']:>5} {r['name']}: {r['text'].strip()}  ({r['value']:.4f})")
+                    print(f"{r['param']:>5} {r['name']}: {r['text'].strip()}  ({r['value']:.4f})"
+                          + (f"  [{r['note']}]" if r.get("note") else ""))
             elif rest[:1] == ["options"] and len(rest) == 3:
                 prm = pm.find(rest[1], rest[2])
                 if len(prm) != 1:
@@ -365,6 +406,26 @@ def main() -> None:
                     cat = f"{e['category']}/" if e["category"] else ""
                     print(f"{e['plugin'][:22]:<22} {cat}{e['name']}")
                 print(f"({len(hits)}{'' if show_all or len(hits) < 40 else '+, --all for all'})", file=sys.stderr)
+            elif rest[:1] == ["of"] and len(rest) >= 2:
+                try:
+                    got = pr.own(rest[1], " ".join(rest[2:]))
+                except pr.PresetError as e:
+                    sys.exit(f"presets of: {e}")
+                for p in got["presets"]:
+                    print(f"{'>' if p['name'] == got['current'] else ' '} #{p['index']:<4} {p['name']}")
+                print(f"({got['plugin']}: {got['found']} of {got['total']}, now {got['current']!r})", file=sys.stderr)
+            elif rest[:1] == ["pick"] and len(rest) >= 3:
+                try:
+                    _print(pr.go_to(rest[1], " ".join(rest[2:])))
+                except pr.PresetError as e:
+                    sys.exit(f"presets pick: {e}")
+            elif rest[:1] == ["save"] and len(rest) >= 3:
+                over = "--overwrite" in rest
+                rest = [a for a in rest if a != "--overwrite"]
+                try:
+                    _print(pr.save(rest[1], " ".join(rest[2:]), overwrite=over))
+                except pr.PresetError as e:
+                    sys.exit(f"presets save: {e}")
             elif rest[:1] == ["load"] and len(rest) >= 3:
                 e = pr.pick(" ".join(rest[2:]), plugin, kind)
                 _print({"preset": f"{e['plugin']}: {e['category'] + '/' if e['category'] else ''}{e['name']}",
@@ -458,6 +519,10 @@ def main() -> None:
         sys.exit(str(e))
     except KeyboardInterrupt:
         pass
+    except Exception as e:  # noqa: BLE001 - flbridge's own errors are messages for people, not tracebacks
+        if type(e).__name__.endswith("Error") and type(e).__module__.startswith("flbridge"):
+            sys.exit(f"flbridge {cmd}: {e}")
+        raise
 
 
 if __name__ == "__main__":

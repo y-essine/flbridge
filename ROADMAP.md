@@ -68,10 +68,16 @@ agents (MCP) / apps / controllers ──▶ flbridge daemon (Linux, Unix socket,
   systemd user service, undo/redo of flbridge's changes (FL's own history plus stored old values for what it
   doesn't record) and of project-file edits, a Claude Code skill (`skills/flbridge`).
 
+- **Easier, wider** (2026-12-09): any plugin's own presets by name (`presets of|pick`), saving any plugin's
+  sound as a preset (`presets save`: FL's, VST2, VST3, channels and mixer slots), `flbridge plugins` (what FL
+  can load, what's installed but not scanned, what's Linux-only), `flbridge mcp` (an MCP server for any agent),
+  `doctor`, `answer` and `confirm=` for FL's dialogs (any modal form), a status-bar feed, flbridge's errors
+  as one line instead of tracebacks.
+
 ## Next
-1. **MCP server** (later: scripts through the CLI and `flbridge.client` cover agents for now): thin client on
-   the daemon; granular tools plus a "run Python against `fl`" tool.
-2. **Control plane, what's left**: a dialog-free `patterns.clear`; port what's left of geezoria's catalogue; exercise the "unsafe"
+1. **MCP server**: done (`flbridge mcp`); next, resources (the live state as an MCP resource, change
+   notifications from `watch`).
+2. **Control plane, what's left**: port what's left of geezoria's catalogue; exercise the "unsafe"
    retry path; a way round the channel rack's group filter (UI navigation?).
 3. **Plugin dev tools**: the headless test host is done (`flbridge plugin test`); next, live reload in FL (a
    fixed loader DLL that swaps the real one, LockMix around the swap).

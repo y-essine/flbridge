@@ -54,7 +54,7 @@ SOCK = RUN / "daemon.sock"
 RETRY_DELAYS = (0, 0.02, 0.05, 0.1, 0.2, 0.5)
 # ops that only read: not written to the activity log the plugin's window shows
 QUIET = ("hello", "ping", "echo", "watch", "snapshot", "eval", "bridge.ping", "project.path", "meters")
-QUIET_SUFFIX = (".get", ".list", ".catalog", ".params", ".info", ".slots", ".selection")
+QUIET_SUFFIX = (".get", ".list", ".catalog", ".params", ".presets", ".info", ".slots", ".selection")
 ACTIVITY_MAX = 64 * 1024
 
 
@@ -140,7 +140,7 @@ class Daemon:
             return None
         d = self.dialogs[0]
         asked = f", opened by {d['op']}" if d.get("op") else ""
-        buttons = " / ".join(d["buttons"]) or "no buttons found"
+        buttons = " / ".join(d["buttons"]) or "no buttons: `flbridge answer close` cancels it"
         return (f"FL is waiting for an answer in its '{d['title']}' dialog ({buttons}) on workspace "
                 f"{d['workspace']}{asked}: nothing runs in FL until someone answers it")
 
@@ -277,9 +277,9 @@ class Daemon:
     def _notify(self, d: dict) -> None:
         """The "FL is waiting" notification, with the dialog's buttons: one clicked there is clicked in FL. It
         doesn't expire while FL waits, and is closed when the dialog is answered in FL."""
-        actions = [f"--action={n + 1}={b}" for n, b in enumerate(d["buttons"])]
+        actions = [f"--action={n + 1}={b}" for n, b in enumerate(d["buttons"])] or ["--action=close=Cancel"]
         body = (f"'{d['title']}' on workspace {d['workspace']}" + (f", asked by {d['op']}" if d.get("op") else "")
-                + (": answer it here or in FL" if actions else ": answer it in FL"))
+                + ": answer it here or in FL")
         try:
             p = subprocess.Popen(["notify-send", "-a", "flbridge", "-i", "dialog-question", "-t", "0", "-p", *actions,
                                   "FL Studio is waiting for you", body],
@@ -291,7 +291,7 @@ class Daemon:
             return
         choice = (p.stdout.readline() or "").strip()  # an action's name, or nothing once it's closed
         p.wait()
-        if choice.isdigit() and any(x["address"] == d["address"] for x in self.dialogs):
+        if (choice.isdigit() or choice == "close") and any(x["address"] == d["address"] for x in self.dialogs):
             try:
                 label = dlg.answer(d["title"], choice)
                 self.activity(f"answered {label} in '{d['title']}' from the notification")

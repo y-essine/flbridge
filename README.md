@@ -25,17 +25,27 @@ What it does today:
 - **Sounds:**
   - **Parameters:** set any plugin parameter by the value it shows, e.g. `"6 kHz"`, `"-6 dB"` or `"Large Hall"`.
   - **Presets:** search FL's ~7,600 presets and load one by name.
+  - **Any plugin's own presets** (`flbridge presets of|pick TARGET`): the list FL shows in a plugin's preset
+    menu (FL's synths' banks, a VST's programs), and going to one by name.
+  - **Save any sound** (`flbridge presets save TARGET NAME`): the sound of any plugin, FL's own, VST2 or VST3,
+    on a channel or in a mixer slot, as a preset of yours that FL's browser and `presets load` find.
+  - **Plugins** (`flbridge plugins [WORDS] [--missing]`): what FL can load, and what it can't yet (installed but
+    not scanned; Linux-only builds).
   - **Adapters:** load a plugin's internal patches by writing its saved state: all 640 JV-1080 patches, 1,056
     Dexed (DX7) voices and 3,008 Surge XT patches, by name.
   - **The lab:** a toolkit for building new adapters.
 - **Undo** (`flbridge undo`, `flbridge redo`): step back and forth through what flbridge changed, with FL's own
   undo history plus the old values of what FL doesn't record (mute, names, EQ, plugin parameters, steps...).
   `flbridge arrange undo` undoes project-file edits from their backups.
-- **FL's dialogs:** when FL waits in a dialog, flbridge says so (status, a notification with the dialog's
-  buttons, a status-bar file) instead of timing out; `flbridge answer ok|cancel` clicks one.
+- **FL's dialogs:** when FL waits in a dialog (any modal form: a Confirm, Save as...), flbridge says so (status,
+  a notification with the dialog's buttons, a status-bar file) instead of timing out; `flbridge answer
+  ok|cancel|close` answers it. `confirm=ok` on a request answers the dialog that request opens.
 - **`flbridge doctor`:** checks every piece and says how to fix what's wrong.
-- **Agents:** `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands, the conventions and the
-  traps (link it into `~/.claude/skills/`).
+- **Agents:** `flbridge mcp` is an MCP server (stdio, no dependencies) for any agent or app: `claude mcp add
+  flbridge -- flbridge mcp`, or in Claude Desktop's / Cursor's config `{"command": "flbridge", "args":
+  ["mcp"]}`. 17 tools (state, ops, parameters by value, presets, saving sounds, undo, dialogs, listening,
+  doctor, and any other command). `skills/flbridge/SKILL.md` is a Claude Code skill covering the commands,
+  the conventions and the traps (link it into `~/.claude/skills/`).
 - **Native plugin** (`plugin/`): a no-CRT FL effect built on Linux with clang-cl. It carries the host calls the
   scripting API lacks, a small hardware-style window with meters and the operations as they run, and a
   headless test host that runs it without FL.
@@ -64,6 +74,8 @@ fl                                        # start FL; then:
 flbridge status
 flbridge call mixer.set track=1 volume=0.7
 flbridge params set 15:0 "Decay" "1.8 s"
+flbridge presets pick 4 "BAS Dark SW"     # a plugin's own preset, by name
+flbridge presets save 4 "my bass"         # that sound, now one of your presets
 flbridge listen --bars 8
 ```
 

@@ -248,7 +248,10 @@ def _set_number(p: Probe, wnum, prm: dict, nums: list) -> dict:
             break
     else:  # past the ends: the nearer end of the scale
         end = nums[-1] if (goal > max(vals)) == rising else nums[0]
-        return p.set(end[0])
+        r = p.set(end[0])
+        lo, hi = (nums[0], nums[-1]) if rising else (nums[-1], nums[0])
+        r["note"] = f"past the scale ({p.text(lo[0]).strip()} .. {p.text(hi[0]).strip()}): set to its end"
+        return r
     up = nb[0] > na[0]
     for _ in range(16):
         if b - a < 1 / 8192:

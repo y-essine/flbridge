@@ -971,12 +971,35 @@ def op_plugins_set(r):
     return _pinfo(k, idx, slot, g)
 
 
+def _preset_names(idx, slot, g):
+    return [plugins.getName(idx, slot, midi.FPN_Preset, k, g).strip() for k in range(plugins.getPresetCount(idx, slot, g))]
+
+
+def _preset_now(idx, slot, g):
+    return plugins.getName(idx, slot, midi.FPN_Preset, -1, g).strip()
+
+
+@op("plugins.presets")
+def op_plugins_presets(r):
+    """The plugin's own preset list (FL's plugins: their factory presets; VSTs: their programs): channel= or
+    track= slot=, match= (words, all in the name), offset= (0), limit= (200). current: the one loaded now."""
+    idx, slot, g, label = _target(r)
+    names = _preset_names(idx, slot, g)
+    words = str(r.get("match", "")).lower().split()
+    hits = [{"index": k, "name": n} for k, n in enumerate(names) if all(w in n.lower() for w in words)]
+    off, limit = int(r.get("offset", 0)), int(r.get("limit", 200))
+    return {"target": label, "plugin": plugins.getPluginName(idx, slot, False, g), "total": len(names),
+            "current": _preset_now(idx, slot, g), "found": len(hits), "presets": hits[off:off + limit]}
+
+
 @op("plugins.preset")
 def op_plugins_preset(r):
-    """Step through the plugin's presets: channel= or track= slot=, dir="next"|"prev"."""
+    """One step through the plugin's own presets: channel= or track= slot=, dir="next"|"prev". FL loads the
+    preset after the call returns (plugins.presets' current follows a moment later): `flbridge presets pick`
+    goes to one by name."""
     idx, slot, g, _label = _target(r)
     (plugins.prevPreset if r.get("dir") == "prev" else plugins.nextPreset)(idx, slot, g)
-    return {"name": plugins.getPluginName(idx, slot, True, g)}
+    return {"from": _preset_now(idx, slot, g)}
 
 
 # ------------------------------------------------------------------ patterns and project
@@ -1050,7 +1073,7 @@ NO_MARK = {"snapshot", "tempo.get", "mixer.peaks", "meters", "listen.rec", "brid
            "project.get", "plugins.catalog", "undo", "redo", "undo.list", "undo.record",
            # not ops of this module, served by the script itself
            "ping", "echo", "hello", "stats", "probe", "watch", "ops", "reload", "eval"}
-READ_SUFFIXES = (".get", ".list", ".info", ".params", ".slots", ".select", ".selection", ".jump")
+READ_SUFFIXES = (".get", ".list", ".info", ".params", ".presets", ".slots", ".select", ".selection", ".jump")
 
 
 def _look():

@@ -41,6 +41,9 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
 | Levels, pan, routing, EQ | `call mixer.set track= volume=/db= pan= mute= name=`, `call mixer.route track= to= level=`, `call mixer.eq` |
 | A sound | `flbridge presets search WORDS`, then `flbridge presets load new WORDS`; `call channels.add name=PLUGIN`; adapters: `flbridge jv1080|dexed|surge load new NAME` |
 | Effects | `call plugins.add_effect track= name=` (`call plugins.catalog kind=effects match=`) |
+| A plugin's own presets | `flbridge presets of TARGET [WORDS]`, then `flbridge presets pick TARGET NAME` (any plugin that lists presets: FL's synths, VST programs) |
+| Keep a sound | `flbridge presets save TARGET NAME`: any plugin's current sound as the user's preset (FL saves the project first: ask; refused for a never-saved project) |
+| Which plugins | `flbridge plugins [WORDS]` (what FL can load), `--missing` (not scanned: `fl scan-plugins`; Linux-only builds FL can't load) |
 | Plugin knobs | `flbridge params TARGET [MATCH]`, then `flbridge params set TARGET NAME "6 kHz"` (by the value it shows) |
 | Notes | `call notes.add channel= pattern= notes=[...] replace=true` (beats by default; vel 0..1). The piano roll can't be read back: `flbridge score CHANNEL` reads the saved project |
 | Drums on steps | `call channels.steps channel= steps=[1,0,0,0,...] pattern=` |
@@ -68,7 +71,7 @@ plugin ("flbridge") on FL's Master. Everything goes through the `flbridge` CLI. 
   (`waiting`, `dialogs`), and the user gets a desktop notification when an flbridge request is stuck. Tell
   the user what it is and where. Don't retry in a loop, and don't answer it for them: they can click it in FL
   or on the notification. Only when they tell you to: `flbridge answer` (lists the buttons), then
-  `flbridge answer ok|cancel`. Once it's answered, the
+  `flbridge answer ok|cancel` (`close` = Cancel for a form without buttons, like FL's "Save as"). Once it's answered, the
   bridge reconnects by itself, and the activity log says how the stuck op ended ("... finished after all").
 - `patterns.clear` always opens such a dialog ("The selected pattern is about to be cleared"). It refuses
   without `confirm=ok` or `ask=true`. `confirm=ok` makes the daemon click Ok itself and the call returns once

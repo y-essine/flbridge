@@ -13,6 +13,7 @@ pattern's length), u16 499 - track index, then flags and start/end offsets (-1: 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import struct
@@ -194,15 +195,40 @@ def restart_fl(project: Path, prefix: Path | None = None, timeout: float = 120) 
     raise ArrangeError("FL didn't come back (is the daemon running?)")
 
 
-def rewrite(change, what: str, prefix: Path | None = None) -> dict:
-    """Save the open project, run change(flp bytes) -> (new bytes, result) on it, write it back (a backup in the
-    cache first) and reopen it in FL. Restarts FL. Returns {project, backup, result}."""
+def fl_untitled() -> bool:
+    """FL's open project was never saved (its window title is just "FL Studio 2026"): saving would open FL's
+    Save as dialog and wait there."""
+    import json
+
+    try:
+        out = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5).stdout
+        titles = [c["title"] for c in json.loads(out) if c.get("class") == "fl64.exe" and c.get("title")]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return any(re.fullmatch(r"FL Studio \d+", t) for t in titles)
+
+
+UNTITLED = ("the project open in FL was never saved, so FL would ask where to save it: save it once in FL "
+            "(Ctrl+S)")
+
+
+def _save_open(prefix: Path) -> Path:
+    """Save the open project (Ctrl+S) and return its file."""
+    if fl_untitled():
+        raise ArrangeError(UNTITLED)
     t = time.time()
     res = client.request({"op": "eval", "main": True, "src": "_=transport.globalTransport(midi.FPT_Save, 1)"})
     if not res.get("ok"):
         raise ArrangeError(f"FL didn't save: {res.get('err')}")
     time.sleep(1.5)
-    path = project_path(prefix, saved_since=t)
+    return project_path(prefix, saved_since=t)
+
+
+def rewrite(change, what: str, prefix: Path | None = None) -> dict:
+    """Save the open project, run change(flp bytes) -> (new bytes, result) on it, write it back (a backup in the
+    cache first) and reopen it in FL. Restarts FL. Returns {project, backup, result}."""
+    prefix = prefix or default_prefix()
+    path = _save_open(prefix)
     backup = _backup(path)
     new, result = change(path.read_bytes())
     list(flfile.events(flfile.split(new)[1]))  # parses back
@@ -449,9 +475,10 @@ def undo_file(prefix: Path | None = None) -> dict:
     return {"project": str(path), "restored": last.name, "redo_backup": str(current)}
 
 
-def new_project(name: str, prefix: Path | None = None) -> Path:
-    """Start a new project `name` from FL's empty template, with the flbridge plugin where the open project has
-    it (Master, same slot), and open it in FL (which restarts). The open project is saved first."""
+def new_project(name: str, prefix: Path | None = None, discard: bool = False) -> Path:
+    """Start project `name` (a folder in the prefix's Music) from the flbridge template (or FL's Basic with
+    limiter template plus the plugin) and open it in FL, which restarts. The open project is saved first; one
+    that was never saved stops this, unless `discard` (its changes are lost)."""
     prefix = prefix or default_prefix()
     if not name or any(c in name for c in '\\/:*?"<>|'):
         raise ArrangeError(f"bad project name {name!r}")
@@ -459,29 +486,23 @@ def new_project(name: str, prefix: Path | None = None) -> Path:
     dest = folder / f"{name}.flp"
     if dest.exists():
         raise ArrangeError(f"{dest} exists")
-    templates = sorted((prefix / "drive_c/Program Files/Image-Line").glob(
-        "FL Studio*/Data/Templates/Minimal/Empty/Empty.flp"))
-    if not templates:
-        raise ArrangeError("can't find FL's Minimal/Empty template")
-    t = time.time()
-    res = client.request({"op": "eval", "main": True, "src": "_=transport.globalTransport(midi.FPT_Save, 1)"})
-    if not res.get("ok"):
-        raise ArrangeError(f"FL didn't save the open project: {res.get('err')}")
-    time.sleep(1.5)
-    found = _bridge_slot(list(flfile.events(flfile.split(project_path(prefix, saved_since=t).read_bytes())[1])))
-    if found is None:
-        raise ArrangeError("the open project has no flbridge plugin in its mixer to copy")
-    slot, plugin = found
-    header, data = flfile.split(templates[-1].read_bytes())
-    evs = list(flfile.events(data))
-    master = next((n for n, (e, _) in enumerate(evs) if e == 236), None)  # the first insert is Master
-    at = next((n for n in range(master + 1, len(evs)) if evs[n] == (98, struct.pack("<H", slot))), None) \
-        if master is not None else None
-    if at is None:
-        raise ArrangeError("unexpected template layout (no Master slots)")
-    evs[at:at] = plugin  # a slot's plugin events come before its `98 <slot>`
+    tpl = template_path(prefix)
+    if tpl.exists():
+        data = tpl.read_bytes()
+    else:
+        base = sorted((prefix / "drive_c/Program Files/Image-Line").glob(
+            f"FL Studio*/Data/Templates/{TEMPLATE_BASE}/*.flp"))
+        if not base:
+            raise ArrangeError(f"can't find FL's {TEMPLATE_BASE} template")
+        data = with_bridge(base[-1].read_bytes())[0]
+    if fl_running(prefix):
+        if fl_untitled():
+            if not discard:
+                raise ArrangeError(UNTITLED + ", or pass --discard to drop it")
+        else:
+            _save_open(prefix)
     _log(f"arrange: new project {name}")
     folder.mkdir(parents=True)
-    dest.write_bytes(flfile.join(header, b"".join(flfile.encode(e, v) for e, v in evs)))
+    dest.write_bytes(data)
     restart_fl(dest, prefix)
     return dest

@@ -53,6 +53,23 @@ Many plugins need no adapter:
   loaded into a channel, a new channel or a new effect slot: `flbridge presets load new piano electric --plugin
   Sytrus`, `flbridge presets load 1:new large hall --plugin "Fruity Reeverb 2"`.
 
+- **A plugin's own presets** (`flbridge presets of TARGET [WORDS]`, `flbridge presets pick TARGET NAME|#N`,
+  ops `plugins.presets`/`plugins.preset`): the list FL shows in a plugin's preset menu, read with
+  `plugins.getName(..., FPN_Preset, k)`; the current one is index -1. FL has no "go to preset k", only
+  next/prev, and it applies a step after the call returns (the name reads stale until then; FLEX blocks FL
+  while it loads its samples). So `pick` steps from the current preset the short way round, one step per
+  request, waiting for the name to change. FL's synths list their factory banks (FLEX: its loaded pack, and
+  your saved presets), VSTs their programs (Dexed: the cartridge's 32 voices); some VST3s list none (Surge XT
+  lists one: use its adapter).
+- **Saving any sound** (`flbridge presets save TARGET NAME`): FL's script API can't read a plugin's state, so
+  FL saves the project (refused for a never-saved one: FL would ask where) and the state is read from the file:
+  a channel's events start at `64 <global index>`, a mixer slot's end at `98 <slot>` after its insert's `236`;
+  the state is event 213 (VSTs: the wrapper with its records). The preset is the plugin's database entry
+  (`Presets/Plugin database/Installed/.../<plugin>.fst`: version, name, `212`) with that `213` appended,
+  written to `Presets/Plugin presets/<Generators|Effects>/<plugin>/NAME.fst`, where FL's browser, the
+  plugin's own preset list and `flbridge presets` find it. Checked on FLEX, Emphasizer (a mixer slot) and
+  Dexed (VST3): loaded back, every parameter equal.
+
 ## Third-party plugins
 
 FL runs under Wine, so it loads Windows builds only: a plugin installed for a Linux DAW (Bitwig's Dexed, Arch's
@@ -63,7 +80,9 @@ Plugin Manager scan, clicked for you). After a scan, `plugins.catalog` lists the
 loads them.
 
 Installed and scanned so far: Dexed (DX7), Surge XT and Surge XT Effects, Dragonfly Hall, Room, Plate and Early
-Reflections.
+Reflections. `flbridge plugins --missing` lists plugin files in the prefix FL hasn't scanned, and the plugins this
+machine has only Linux builds of (for a Linux DAW: CLAP, VST3, VST in ~/.clap, /usr/lib/vst3...), grouped by
+bundle (Airwindows' 534 are one line). `flbridge doctor` warns about unscanned ones.
 
 VST3s are stored differently from VST2s, and the lab reads both:
 - **Wrapper:** record 50 has class 8, and record 52 holds the VST3 class id, with no `1sdV` magic.

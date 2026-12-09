@@ -150,6 +150,18 @@ def checks(prefix: Path | None = None) -> list[Check]:
         else:
             add("warn", "the open project has no flbridge plugin (notes, loading sounds, listen need it)",
                 "flbridge add-plugin (FL saves and restarts with it)")
+        from . import plugins
+
+        try:
+            miss = plugins.missing(prefix)
+        except plugins.PluginError:
+            miss = None
+        if miss and miss["not_scanned"]:
+            names = ", ".join(p["name"] for p in miss["not_scanned"][:6])
+            add("warn", f"{len(miss['not_scanned'])} plugin(s) installed in FL's prefix that FL hasn't scanned: {names}",
+                "fl scan-plugins (then flbridge plugins lists them)")
+        elif miss is not None:
+            add("ok", "FL has scanned every plugin in its prefix")
     return out
 
 

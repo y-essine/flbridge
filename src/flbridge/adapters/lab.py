@@ -68,6 +68,8 @@ def capture(channel: int, label: str) -> dict:
             if _ev(f"plugins.isValid({c}, -1, True) and plugins.getPluginName({c}, -1, False, True)") == plugin]
     if channel not in same:
         raise LabError(f"channel {channel} isn't a {plugin}")
+    if arrange.fl_untitled():
+        raise LabError(arrange.UNTITLED)
     snapshot = pm.all_params(channel)
     tempo = _ok("transport.get")["tempo"]
     _ok("tempo.set", bpm=tempo + 1)

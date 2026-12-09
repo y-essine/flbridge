@@ -127,3 +127,162 @@ def load(where: str, preset: dict, call=None, prefix: Path | None = None) -> dic
     if not r.get("ok"):
         raise PresetError(r.get("err", "FL refused the preset"))
     return r.get("ret", {})
+
+
+# ------------------------------------------------------------------ a plugin's own presets (its program list)
+
+
+def _ok(call, op: str, **args) -> dict:
+    r = call(op, **args)
+    if not r.get("ok"):
+        raise PresetError(f"{op}: {r.get('err')}")
+    return r["ret"]
+
+
+def _call():
+    from . import client
+
+    return lambda op, **kw: client.request({"op": op, "timeout": 10.0, **kw})
+
+
+def own(target: str, match: str = "", call=None) -> dict:
+    """The plugin's own preset list (plugins.presets): FL's plugins list their factory presets, VSTs their
+    programs. TARGET: a channel ("4") or a mixer track:slot ("1:0")."""
+    from .adapters.params import target_args
+
+    return _ok(call or _call(), "plugins.presets", **target_args(target), match=match, limit=100000)
+
+
+def go_to(target: str, spec: str, call=None, wait: float = 30.0) -> dict:
+    """Go to one of the plugin's own presets: `spec` is its exact name, words all in one name, or "#N" (index).
+    FL loads a preset after the step returns, so this steps one at a time, the short way round, waiting for each
+    to show."""
+    import time
+
+    from .adapters.params import target_args
+
+    call = call or _call()
+    t = target_args(target)
+    info = own(target, call=call)
+    names = [p["name"] for p in info["presets"]]
+    if not names:
+        raise PresetError(f"{info['plugin']} lists no presets of its own: try `flbridge presets search`")
+    if spec.startswith("#") and spec[1:].isdigit():
+        want = int(spec[1:])
+        if not 0 <= want < len(names):
+            raise PresetError(f"#{want}: {info['plugin']} has presets #0..#{len(names) - 1}")
+    else:
+        exact = [k for k, n in enumerate(names) if n.lower() == spec.lower()]
+        words = spec.lower().split()
+        hits = exact or [k for k, n in enumerate(names) if all(w in n.lower() for w in words)]
+        if len(hits) != 1:
+            raise PresetError(f"{len(hits)} of {info['plugin']}'s presets match {spec!r}"
+                              + (": " + ", ".join(names[k] for k in hits[:10]) if hits else ""))
+        want = hits[0]
+
+    def now() -> str | None:
+        r = call("plugins.presets", **t, limit=0)
+        if r.get("ok"):
+            return r["ret"]["current"]
+        if r.get("timeout"):  # FL busy loading the preset (FLEX loads its samples)
+            return None
+        raise PresetError(f"plugins.presets: {r.get('err')}")
+
+    def step(direction: str, before: str) -> str:
+        _ok(call, "plugins.preset", **t, dir=direction, undo=False)
+        end = time.time() + wait
+        while time.time() < end:
+            cur = now()
+            if cur is not None and cur != before:
+                return cur
+            time.sleep(0.02)
+        raise PresetError(f"FL didn't change {info['plugin']}'s preset in {wait:.0f} s")
+
+    cur_name, steps = info["current"], 0
+    if cur_name not in names:  # an edited sound or a preset file: start from the list
+        cur_name, steps = step("next", cur_name), 1
+    cur = names.index(cur_name) if cur_name in names else 0
+    n = len(names)
+    fwd = (want - cur) % n
+    direction, count = ("next", fwd) if fwd <= n - fwd else ("prev", n - fwd)
+    for _ in range(count):
+        cur_name = step(direction, cur_name)
+        steps += 1
+        if cur_name == names[want]:  # duplicate names on the way, or FL skipped some
+            break
+    if cur_name != names[want]:
+        raise PresetError(f"stepped {steps} presets and got {cur_name!r}, not {names[want]!r}")
+    return {"plugin": info["plugin"], "index": want, "name": cur_name, "steps": steps}
+
+
+# ------------------------------------------------------------------ saving a sound
+
+
+def save(target: str, name: str, prefix: Path | None = None, call=None, overwrite: bool = False) -> dict:
+    """Save the sound of the plugin on TARGET (a channel "4" or mixer track:slot "1:0"), any plugin (FL's own,
+    VST2, VST3), as a preset of yours: Presets/Plugin presets/<Generators|Effects>/<plugin>/<name>.fst, where
+    FL's browser lists it and `presets search/load` find it. FL saves the open project first (Ctrl+S): its
+    state is read from the file."""
+    import time
+
+    from . import arrange, flfile
+    from .adapters.params import target_args
+    from .adapters.vst3 import AdapterError, _db_preset
+
+    prefix = prefix or default_prefix()
+    call = call or _call()
+    t = target_args(target)
+    plugin = _ok(call, "plugins.info", **t)["name"]
+    if arrange.fl_untitled():
+        raise PresetError(arrange.UNTITLED + ", or open a scratch one (flbridge arrange new NAME)")
+    db = None
+    root = user_data(prefix) / "Image-Line/FL Studio/Presets/Plugin database/Installed"
+    for f in sorted(root.rglob(f"{plugin}.fst")):
+        if "New" not in f.parts:
+            db = f
+            break
+    if db is None:
+        try:
+            _db_preset(plugin, prefix)
+        except AdapterError as e:
+            raise PresetError(str(e)) from e
+        raise PresetError(f"{plugin} isn't in FL's plugin database")
+    kind = "Effects" if "Effects" in db.relative_to(root).parts else "Generators"
+    safe = re.sub(r'[\\/:*?"<>|]', "_", name).strip()
+    if not safe:
+        raise PresetError("give the sound a name")
+    dest = user_data(prefix) / "Image-Line/FL Studio/Presets/Plugin presets" / kind / plugin / f"{safe}.fst"
+    if dest.exists() and not overwrite:
+        raise PresetError(f"{dest.name} exists for {plugin} (--overwrite replaces it)")
+    if "channel" in t:
+        where = {"channel": _ok(call, "eval", src=f"_=channels.getChannelIndex({t['channel']})")}
+    else:
+        where = t
+    # FL writes a project only when it has changes: nudge the tempo there and back
+    tempo = _ok(call, "transport.get")["tempo"]
+    _ok(call, "tempo.set", bpm=tempo + 1, undo=False)
+    _ok(call, "tempo.set", bpm=tempo, undo=False)
+    since = time.time()
+    _ok(call, "eval", main=True, src="_=transport.globalTransport(midi.FPT_Save, 1)")
+    path = None
+    for _ in range(30):
+        time.sleep(0.2)
+        try:
+            path = arrange.project_path(prefix, saved_since=since)
+            if path.stat().st_mtime >= since - 1:
+                break
+        except arrange.ArrangeError:
+            pass
+    if path is None or path.stat().st_mtime < since - 1:
+        raise PresetError("FL didn't save the project (a dialog open in FL?)")
+    try:
+        pname, state = flfile.plugin_state(path.read_bytes(), **where)
+    except ValueError as e:
+        raise PresetError(f"{path.name}: {e}") from e
+    dbname = next((v for e, v in flfile.events(flfile.split(db.read_bytes())[1]) if e == 201), None)
+    if dbname is not None and dbname != pname:
+        raise PresetError(f"the project has another plugin there than {plugin} (FL's file and FL disagree)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(flfile.with_plugin_state(db.read_bytes(), state))
+    return {"plugin": plugin, "name": safe, "kind": kind.lower(), "path": str(dest), "state_bytes": len(state),
+            "project_saved": str(path)}

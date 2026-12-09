@@ -163,3 +163,34 @@ def test_confirm_answers_the_dialog_its_request_opened(monkeypatch):
     # a second dialog during the same request is FL's own business: not answered
     d._on_dialogs([dict(confirm), dict(confirm, address="0x2")])
     assert clicked == [("Confirm", "ok")] and d.stuck
+
+
+SAVE_AS = """TOP 00000000000402C4 pid=32 vis=1 en=1 owner=000000000002012E style=94000000 ex=00010000 rect=440,182 485x404 class='TNewProjForm' text='Save as'
+    child 00000000000102DA pid=32 vis=1 en=1 owner=0000000000000000 style=56010000 ex=00010000 rect=474,653 415x23 class='TQuickEdit' text=''
+TOP 0000000000050100 pid=32 vis=1 en=0 owner=000000000002012E style=94000000 ex=00010000 rect=0,0 600x400 class='TPluginForm' text='Sytrus'
+TOP 000000000002012E pid=32 vis=1 en=0 owner=0000000000000000 style=9c030000 ex=00050000 rect=6,51 1354x711 class='TFruityLoopsMainForm' text='FL Studio 2026'
+"""
+
+
+def test_any_modal_form_counts_as_a_dialog():
+    from flbridge import dialogs
+
+    assert dialogs.parse_wenum(SAVE_AS) == {"Save as": []}
+    # the same windows while the main window takes input: a plugin window isn't a dialog
+    assert dialogs.parse_wenum(SAVE_AS.replace("en=0 owner=0000000000000000", "en=1 owner=0000000000000000")) == {}
+
+
+def test_close_cancels_a_dialog_without_buttons(monkeypatch):
+    from flbridge import dialogs
+
+    monkeypatch.setattr(dialogs, "_fl", lambda: "/usr/bin/fl")
+    monkeypatch.setattr(dialogs, "_fbclick", lambda: "/lib/fl/fbclick.exe")
+    calls = []
+
+    def run(args, **kw):
+        import subprocess
+
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    assert dialogs.answer("Save as", "cancel", run) == "close" and calls[-1][-2:] == ["Save as", "--close"]
