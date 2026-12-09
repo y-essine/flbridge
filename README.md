@@ -48,10 +48,12 @@ It's experimental and moves fast. [ROADMAP.md](ROADMAP.md) has what's done and w
 ## Quick start
 
 ```sh
-git clone https://github.com/y-essine/flbridge && cd flbridge
+git clone -b v0.1.0 https://github.com/y-essine/flbridge && cd flbridge   # or main for the latest
 uv sync
 uv run flbridge install --service     # with FL closed: the controller script, its MIDI ports, a systemd user unit
 plugin/build.sh && uv run flbridge update-script   # optional: the native plugin
+# or, with no compiler: the prebuilt plugin from the release
+#   mkdir -p build/plugin && gh release download v0.1.0 -p flbridge_x64.dll -D build/plugin && uv run flbridge update-script
 fl                                    # start FL; then:
 uv run flbridge status
 uv run flbridge call mixer.set track=1 volume=0.7
