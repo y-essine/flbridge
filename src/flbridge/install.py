@@ -38,7 +38,13 @@ def hardware_dir(prefix: Path) -> Path:
     return user_data(prefix) / "Image-Line/FL Studio/Settings/Hardware" / FOLDER
 
 
-PLUGIN_DLL = Path(__file__).resolve().parents[2] / "build/plugin/flbridge_x64.dll"  # plugin/build.sh output
+def plugin_dll() -> Path:
+    """The native plugin to install: $FLBRIDGE_PLUGIN_DLL, else a local build (plugin/build.sh, in a clone),
+    else the prebuilt copy the PyPI package carries."""
+    if env := os.environ.get("FLBRIDGE_PLUGIN_DLL"):
+        return Path(env).expanduser()
+    built = HERE.parents[1] / "build/plugin/flbridge_x64.dll"
+    return built if built.exists() else HERE / "plugin/flbridge_x64.dll"
 
 
 def fl_program_dir(prefix: Path) -> Path | None:
@@ -46,10 +52,11 @@ def fl_program_dir(prefix: Path) -> Path | None:
     return found[-1].parent if found else None
 
 
-def install_plugin(prefix: Path, dll: Path = PLUGIN_DLL) -> str | None:
+def install_plugin(prefix: Path, dll: Path | None = None) -> str | None:
     """Copy the native plugin into FL's Plugins/Fruity/Effects/flbridge (by rename, so it's safe while FL has
     the old one loaded; FL uses the new one after a restart). FL lists it after Options > Manage plugins >
     Find installed plugins; then add it to a mixer slot once (and keep it in your template)."""
+    dll = dll or plugin_dll()
     fl = fl_program_dir(prefix)
     if fl is None or not dll.exists():
         return None
@@ -121,7 +128,7 @@ def install(prefix: Path | None = None, port: int | None = None, force: bool = F
             reg(prefix, "add", f"{base}\\{sub}", "/v", name, "/d", value, "/f")
     plugin = install_plugin(prefix)
     return {"script": str(dest), "registry": f"{base}\\MIDI input|output", "port": port, "fl": key,
-            "plugin": plugin or f"not installed: build it with plugin/build.sh ({PLUGIN_DLL})"}
+            "plugin": plugin or f"not installed: no plugin at {plugin_dll()} (plugin/build.sh, or set FLBRIDGE_PLUGIN_DLL)"}
 
 
 def update_script(prefix: Path | None = None) -> dict:

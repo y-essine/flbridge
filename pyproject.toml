@@ -1,12 +1,26 @@
 [project]
 name = "flbridge"
-version = "0.1.0"
+version = "0.1.1"
 description = "Low-latency control bridge for FL Studio on Linux (Wine): daemon, in-FL script, native plugin, sound tools"
 authors = [{ name = "y-essine" }]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["fl-studio", "wine", "midi", "daw", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
 requires-python = ">=3.12"
 dependencies = [
     "python-rtmidi>=1.5.8",
 ]
+
+[project.urls]
+Homepage = "https://github.com/y-essine/flbridge"
+Issues = "https://github.com/y-essine/flbridge/issues"
 
 [project.scripts]
 flbridge = "flbridge.cli:main"

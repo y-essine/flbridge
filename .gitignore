@@ -5,3 +5,5 @@ __pycache__/
 *.so
 build/
 third_party/
+src/flbridge/plugin/flbridge_x64.dll
+dist/

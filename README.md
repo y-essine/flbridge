@@ -32,7 +32,7 @@ What it does today:
   scripting API lacks, a small hardware-style window with meters and the operations as they run, and a
   headless test host that runs it without FL.
 
-It's experimental and moves fast. [ROADMAP.md](ROADMAP.md) has what's done and what's next.
+It's experimental and moves fast. [ROADMAP.md](https://github.com/y-essine/flbridge/blob/main/ROADMAP.md) has what's done and what's next.
 
 ## Requirements
 
@@ -48,30 +48,31 @@ It's experimental and moves fast. [ROADMAP.md](ROADMAP.md) has what's done and w
 ## Quick start
 
 ```sh
-git clone -b v0.1.0 https://github.com/y-essine/flbridge && cd flbridge   # or main for the latest
-uv sync
-uv run flbridge install --service     # with FL closed: the controller script, its MIDI ports, a systemd user unit
-plugin/build.sh && uv run flbridge update-script   # optional: the native plugin
-# or, with no compiler: the prebuilt plugin from the release
-#   mkdir -p build/plugin && gh release download v0.1.0 -p flbridge_x64.dll -D build/plugin && uv run flbridge update-script
-fl                                    # start FL; then:
-uv run flbridge status
-uv run flbridge call mixer.set track=1 volume=0.7
-uv run flbridge params set 15:0 "Decay" "1.8 s"
-uv run flbridge listen --bars 8
+uv tool install flbridge                  # or pipx install flbridge; carries the prebuilt native plugin
+flbridge install --service                # with FL closed: the controller script, its MIDI ports, the native
+                                          # plugin, a systemd user unit for the daemon
+fl                                        # start FL; then:
+flbridge status
+flbridge call mixer.set track=1 volume=0.7
+flbridge params set 15:0 "Decay" "1.8 s"
+flbridge listen --bars 8
 ```
+
+From a clone (to hack on it): `git clone https://github.com/y-essine/flbridge && cd flbridge && uv sync`, then
+`uv run flbridge ...`. `plugin/build.sh` builds the native plugin yourself, and `flbridge update-script` installs
+it; `FLBRIDGE_PLUGIN_DLL` points it at any other build.
 
 `flbridge --help` lists every command. From Python, `flbridge.client.call("mixer.set", track=1, volume=0.7)`
 does the same over the daemon's socket.
 
 ## Docs
 
-- [docs/control-plane.md](docs/control-plane.md): the daemon, the script, the operations, the native plugin,
+- [docs/control-plane.md](https://github.com/y-essine/flbridge/blob/main/docs/control-plane.md): the daemon, the script, the operations, the native plugin,
   listening, and FL's limits found on the way
-- [docs/expression.md](docs/expression.md): automation clips, note properties and performance curves, and
+- [docs/expression.md](https://github.com/y-essine/flbridge/blob/main/docs/expression.md): automation clips, note properties and performance curves, and
   their file formats
-- [docs/adapters.md](docs/adapters.md): parameters by value, presets, adapters, the lab, third-party plugins
-- [docs/spike.md](docs/spike.md): latency measurements (SysEx and sockets through Wine)
+- [docs/adapters.md](https://github.com/y-essine/flbridge/blob/main/docs/adapters.md): parameters by value, presets, adapters, the lab, third-party plugins
+- [docs/spike.md](https://github.com/y-essine/flbridge/blob/main/docs/spike.md): latency measurements (SysEx and sockets through Wine)
 - `uv run pytest` runs the offline tests. `FLBRIDGE_LIVE=1` runs the ones against a running FL, and
   `FLBRIDGE_PLUGIN=1` the plugin's test host.
 

@@ -1,0 +1,63 @@
+# Publishes a GitHub release to PyPI. Attach flbridge_x64.dll (plugin/build.sh) to the release: the package carries
+# it, since CI can't build it (the FL SDK headers aren't in the repo). PyPI trusts this workflow (trusted publishing,
+# environment "pypi"), so there's no token. Re-run for an existing release: Actions > release > Run workflow.
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.1.1)
+        required: true
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Version matches the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          [ "v$version" = "$TAG" ] || { echo "pyproject.toml says $version, the tag is $TAG"; exit 1; }
+      - name: Prebuilt native plugin from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p flbridge_x64.dll -D src/flbridge/plugin
+          head -c 2 src/flbridge/plugin/flbridge_x64.dll | grep -q MZ
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - run: uv build
+      - name: The wheel carries the plugin
+        run: unzip -l dist/*.whl | grep -q 'flbridge/plugin/flbridge_x64.dll'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/flbridge
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
